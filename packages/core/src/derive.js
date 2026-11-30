@@ -404,6 +404,7 @@ export function deriveState(events) {
         break
       case 'skill':
         state.transcript.push({ kind: 'skill', name: event.data.name })
+        if (event.data.body) pushHistory(state, { role: 'user', content: `Follow the ${event.data.name} skill's instructions now.\n\n${event.data.body}` }, event.id)
         break
       case 'thoughts':
         state.transcript.push({ kind: 'thoughts', text: event.data.text })

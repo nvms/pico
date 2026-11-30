@@ -680,6 +680,15 @@ export function createController({ boot, run = runTurn, compactRun = compactHist
     persist(makeEvent('message', { message: { role: 'user', content }, ...(viewed ? { origin: 'view' } : {}), ...(spoken && !viewed ? { spoken: boot.prompts?.spoken?.trim() || true } : {}) }))
   }
 
+  // each /name in a message that names a skill: the skill's instructions follow the message, and the transcript says
+  // which skill was followed
+  async function loadNamedSkills(text) {
+    for (const name of new Set([...text.matchAll(/(^|\s)\/([\w-]+)(?=\s|$)/g)].map((m) => m[2]))) {
+      const body = await boot.skills.load(name).catch(() => null)
+      if (body) persist(makeEvent('skill', { name, source: 'user', body }))
+    }
+  }
+
   async function executeTurn(text, { views = [], spoken = false } = {}) {
     if (shuttingDown) return
     preparingTurn = true
@@ -688,7 +697,10 @@ export function createController({ boot, run = runTurn, compactRun = compactHist
     const session = state.session
     try {
       for (const view of views) await persistUserMessage(view, { viewed: true })
-      if (text) await persistUserMessage(text, { spoken })
+      if (text) {
+        await persistUserMessage(text, { spoken })
+        await loadNamedSkills(text)
+      }
       reDerive()
       preparingTurn = false
       prepared()
@@ -1581,10 +1593,8 @@ export function createController({ boot, run = runTurn, compactRun = compactHist
   }
 
   async function sendSkill(name) {
-    const body = await boot.skills.load(name)
-    if (!body) return flash(`could not load skill ${name}`)
-    persist(makeEvent('skill', { name, source: 'user' }))
-    send(`Follow these skill instructions now.\n\n${body}`)
+    if (!(await boot.skills.load(name).catch(() => null))) return flash(`could not load skill ${name}`)
+    send(`/${name}`)
   }
 
   async function sendCommand(name, args, namedValues) {

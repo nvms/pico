@@ -21,6 +21,15 @@ test('folds a plain conversation', () => {
   assert.equal(state.providerHistory.length, 2)
 })
 
+test('a skill named in a message shows by name, and its instructions follow the message for the model', () => {
+  const skill = makeEvent('skill', { name: 'humanizer', source: 'user', body: 'Rewrite it plainly.' })
+  const state = deriveState([user('/humanizer the intro'), skill])
+  assert.deepEqual(state.transcript.map((item) => item.kind), ['user', 'skill'])
+  assert.equal(state.transcript[0].text, '/humanizer the intro')
+  assert.deepEqual(state.providerHistory.map((m) => m.role), ['user', 'user'])
+  assert.match(state.providerHistory[1].content, /humanizer skill's instructions now\.\n\nRewrite it plainly\.$/)
+})
+
 test('a message to be answered aloud tells the model so, and shows only its words', () => {
   const spoken = makeEvent('message', { message: { role: 'user', content: 'what changed' }, spoken: true })
   const pictured = makeEvent('message', { message: { role: 'user', content: [{ type: 'text', text: 'and this' }] }, spoken: true })
