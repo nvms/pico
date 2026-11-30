@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -8,8 +9,11 @@ import { dirname, join } from 'node:path'
 
 const require = createRequire(import.meta.url)
 const example = join(dirname(require.resolve('@modelcontextprotocol/sdk/package.json')), '..', 'esm', 'examples', 'server', 'simpleStreamableHttp.js')
-const MCP_PORT = 39411
-const AUTH_PORT = 39412
+
+// a port no other program holds right now, as the system hands one out
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = createServer().once('error', reject).listen(0, () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
+})
 
 async function until(check, ms = 10000) {
   const end = Date.now() + ms
@@ -21,6 +25,8 @@ async function until(check, ms = 10000) {
 }
 
 test('a server that wants OAuth asks for sign-in, is signed in once, and every later session is let in', { timeout: 60000 }, async (t) => {
+  const MCP_PORT = await freePort()
+  const AUTH_PORT = await freePort()
   const home = await mkdtemp(join(tmpdir(), 'pico-oauth-'))
   process.env.PICO_HOME = home
   const server = spawn(process.execPath, [example, '--oauth'], { env: { ...process.env, MCP_PORT: String(MCP_PORT), MCP_AUTH_PORT: String(AUTH_PORT) }, stdio: 'ignore' })
