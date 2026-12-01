@@ -88,34 +88,70 @@ export function openBrowser(url) {
   spawn(command, [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref()
 }
 
-// a browser sign-in, answered on a port of this machine's own; open is
-// handed the address to send the person to
-export async function signIn(url, { open = openBrowser, fetchFn } = {}) {
-  const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
+// a browser sign-in, as pico's other sign-ins go: the page to send the person to, and done once they approve. The
+// page sends the browser back to a port of this machine's own; a browser on another machine lands on an address that
+// does not load there, and finish takes that address instead
+export function startSignIn(url, { fetchFn } = {}) {
   const state = randomBytes(16).toString('hex')
   let deliver
   let fail
   const answered = new Promise((resolve, reject) => { deliver = resolve; fail = reject })
+  answered.catch(() => {})
+  // the code a returning address carries, or why it carries none
+  const codeOf = (reply) => {
+    const error = reply.searchParams.get('error')
+    const code = reply.searchParams.get('state') === state ? reply.searchParams.get('code') : null
+    if (code) return { code }
+    return { error: reply.searchParams.get('error_description') || error || 'no code came back' }
+  }
   const server = createServer((req, res) => {
     const reply = new URL(req.url, 'http://127.0.0.1')
     if (reply.pathname !== '/callback') { res.writeHead(404).end(); return }
-    const error = reply.searchParams.get('error')
-    // an answer to some other sign-in is not this one's
-    const code = reply.searchParams.get('state') === state ? reply.searchParams.get('code') : null
+    const { code, error } = codeOf(reply)
     res.writeHead(code ? 200 : 400, { 'content-type': 'text/plain' })
-    res.end(code ? 'Signed in. You can close this tab.' : `Sign-in failed: ${error || 'no code came back'}`)
+    res.end(code ? 'Signed in. You can close this tab.' : `Sign-in failed: ${error}`)
     if (code) deliver(code)
-    else fail(new Error(`sign-in failed: ${reply.searchParams.get('error_description') || error || 'no code came back'}`))
+    else fail(new Error(`sign-in failed: ${error}`))
   })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const timer = setTimeout(() => fail(new Error('no sign-in within 5 minutes')), SIGN_IN_MS)
-  try {
-    const provider = authProvider(url, { redirectUrl: `http://127.0.0.1:${server.address().port}/callback`, onAuthorize: open, state })
-    if (await auth(provider, { serverUrl: url, fetchFn }) === 'AUTHORIZED') return
-    const code = await answered
-    await auth(provider, { serverUrl: url, authorizationCode: code, fetchFn })
-  } finally {
-    clearTimeout(timer)
-    server.close()
+  let shown
+  let unshown
+  const page = new Promise((resolve, reject) => { shown = resolve; unshown = reject })
+  page.catch(() => {})
+  const done = (async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const timer = setTimeout(() => fail(new Error('no sign-in within 5 minutes')), SIGN_IN_MS)
+    try {
+      const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
+      const provider = authProvider(url, { redirectUrl: `http://127.0.0.1:${server.address().port}/callback`, onAuthorize: (to) => shown({ url: to }), state })
+      if (await auth(provider, { serverUrl: url, fetchFn }) === 'AUTHORIZED') return
+      await auth(provider, { serverUrl: url, authorizationCode: await answered, fetchFn })
+    } finally {
+      clearTimeout(timer)
+      server.close()
+    }
+  })()
+  done.then(() => shown({ url: null }), unshown)
+  done.catch(() => {})
+  return {
+    page,
+    input: 'redirect',
+    done,
+    async finish(address) {
+      let reply
+      try { reply = new URL(String(address).trim()) } catch { throw new Error('That is not the address the page ended on') }
+      if (reply.pathname !== '/callback') throw new Error('That is not the address the page ended on')
+      const { code, error } = codeOf(reply)
+      if (!code) throw new Error(`Sign-in failed: ${error}`)
+      deliver(code)
+      await done
+    },
+    cancel: () => fail(new Error('sign-in canceled')),
   }
+}
+
+// a browser sign-in, the page opened on this machine
+export async function signIn(url, { open = openBrowser, fetchFn } = {}) {
+  const flow = startSignIn(url, { fetchFn })
+  flow.page.then((p) => p.url && open(p.url), () => {})
+  await flow.done
 }

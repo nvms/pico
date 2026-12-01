@@ -164,7 +164,9 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
   // a server that failed is tried again before a later turn, once this long has passed since it last was: a network
   // that dropped for a while, or a server that crashed, comes back without the session starting over
   const RETRY_MS = 20000
-  const retryable = (s) => s.enabled && s.status === 'error' && Date.now() - (s.attempted ?? 0) >= RETRY_MS
+  // a server that wanted a sign-in is tried again once one is kept for it, made here or by another program
+  const signedInSince = (s) => { const spec = parseServerSpec(s.command); return spec.type === 'http' && hasSignIn(spec.url) }
+  const retryable = (s) => s.enabled && ((s.status === 'error' && Date.now() - (s.attempted ?? 0) >= RETRY_MS) || (s.status === 'signin' && signedInSince(s)))
   function connect(name) {
     const attempt = open(name)
     connecting.add(attempt)
