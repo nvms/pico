@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { connectMCP } from '@prsm/ai'
 import { globalMcpFile, projectMcpFile, projectDir, ensureDir, picoHome } from './paths.js'
 import { dirname } from 'node:path'
+import { createStdioTransport } from './mcp-stdio.js'
 import { authProvider, signIn as browserSignIn, signOut as forgetSignIn, hasSignIn } from './mcp-auth.js'
 
 function tokenize(str) {
@@ -121,13 +122,7 @@ export async function createMcpTransport(command) {
       ...(ownAuth ? {} : { authProvider: authProvider(spec.url) }),
     })
   }
-  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js')
-  return new StdioClientTransport({
-    command: spec.command,
-    args: spec.args,
-    env: { ...process.env, ...spec.env },
-    stderr: 'pipe',
-  })
+  return createStdioTransport({ command: spec.command, args: spec.args, env: { ...process.env, ...spec.env } })
 }
 
 // a server as parseServerSpec reads it, from its parts
@@ -137,9 +132,14 @@ export function formatServerSpec(spec) {
   return [...Object.entries(spec.env ?? {}).map(([name, value]) => `${name}=${quote(value)}`), quote(spec.command), ...(spec.args ?? []).map(quote)].join(' ')
 }
 
+// how long a session goes without a turn or a tool call before its servers are closed
+export const MCP_IDLE_MS = 30 * 60 * 1000
+
 // `sessionServers` (name to command) are this session's own, from the
-// app that opened it, and kept whatever the files say
-export async function createMcpRuntime({ root, onChange = () => {}, sessionServers = {} }) {
+// app that opened it, and kept whatever the files say. Servers start when
+// the session wakes (a turn, a tool call, or the host saying it is in
+// use) and close once it has gone `idleMs` without one
+export async function createMcpRuntime({ root, onChange = () => {}, sessionServers = {}, idleMs = MCP_IDLE_MS }) {
   let registry = await readRegistry()
   let projectConfig = await readProjectConfig(root)
   const servers = new Map()
@@ -153,7 +153,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
 
   const register = (name, command, scope) => {
     const enabled = effective(name)
-    servers.set(name, { name, command, scope, enabled, status: enabled ? 'idle' : 'disabled', error: null, connection: null, transport: null })
+    servers.set(name, { name, command, scope, enabled, status: enabled ? 'idle' : 'disabled', error: null, connection: null, transport: null, pending: null, known: [] })
   }
   for (const [name, command] of Object.entries(registry.servers)) register(name, command, 'global')
   for (const [name, command] of Object.entries(projectConfig.servers)) register(name, command, 'project')
@@ -167,11 +167,76 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
   // a server that wanted a sign-in is tried again once one is kept for it, made here or by another program
   const signedInSince = (s) => { const spec = parseServerSpec(s.command); return spec.type === 'http' && hasSignIn(spec.url) }
   const retryable = (s) => s.enabled && ((s.status === 'error' && Date.now() - (s.attempted ?? 0) >= RETRY_MS) || (s.status === 'signin' && signedInSince(s)))
+  // one attempt per server at a time
   function connect(name) {
+    const server = servers.get(name)
+    if (!server) return Promise.resolve()
+    if (server.pending) return server.pending
     const attempt = open(name)
+    server.pending = attempt
     connecting.add(attempt)
-    attempt.finally(() => connecting.delete(attempt)).catch(() => {})
+    attempt.finally(() => { connecting.delete(attempt); if (server.pending === attempt) server.pending = null }).catch(() => {})
     return attempt
+  }
+
+  // awake while the session is in use: servers run, and ones switched on or changed start at once
+  let awake = false
+  let lastUse = Date.now()
+  let inFlight = 0
+  let idleTimer = null
+  function touch() {
+    awake = true
+    lastUse = Date.now()
+    if (idleTimer || !idleMs) return
+    const check = () => {
+      idleTimer = null
+      const left = lastUse + idleMs - Date.now()
+      if (left > 0 || inFlight) { idleTimer = setTimeout(check, Math.max(left, 1000)); idleTimer.unref?.(); return }
+      rest()
+    }
+    idleTimer = setTimeout(check, idleMs)
+    idleTimer.unref?.()
+  }
+  // every server closed, to start again when the session wakes
+  function rest() {
+    awake = false
+    clearTimeout(idleTimer)
+    idleTimer = null
+    let changed = false
+    for (const server of servers.values()) {
+      if (!server.connection && !server.transport) continue
+      server.status = 'idle'
+      disconnect(server.name).catch(() => {})
+      changed = true
+    }
+    if (changed) onChange()
+  }
+  function wake() {
+    touch()
+    for (const server of servers.values()) {
+      if ((server.enabled && server.status === 'idle') || retryable(server)) connect(server.name).catch(() => {})
+    }
+  }
+
+  // a server's tool, called through whatever connection the server has when it is called, so a turn that outlasts
+  // a rest starts the server again
+  function liveTool(server, tool) {
+    return {
+      ...tool,
+      execute: async (args) => {
+        inFlight++
+        touch()
+        try {
+          if (!server.connection && server.enabled) await connect(server.name)
+          const own = server.connection?.tools.find((t) => t.name === tool.name)
+          if (!own) throw new Error(`MCP server ${server.name} is not connected${server.error ? `: ${server.error}` : ''}`)
+          return await own.execute(args)
+        } finally {
+          inFlight--
+          touch()
+        }
+      },
+    }
   }
 
   async function open(name) {
@@ -181,8 +246,9 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
     server.error = null
     server.attempted = Date.now()
     onChange()
+    let transport = null
     try {
-      const transport = await createMcpTransport(server.command)
+      transport = await createMcpTransport(server.command)
       server.transport = transport
       // a connection that ends on its own, its process gone or its address unreachable, is opened again before the
       // next turn
@@ -205,13 +271,18 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
         return
       }
       server.connection = connection
+      server.known = connection.tools
       server.status = 'connected'
     } catch (err) {
-      if (servers.get(name) !== server || !server.enabled) return
+      // a server that never answered is not left running
+      transport?.close().catch(() => {})
+      // closed, switched off or replaced while it was connecting
+      if (servers.get(name) !== server || !server.enabled || (transport && server.transport !== transport)) return
       // the server wants the person to sign in, which they start themselves
       const signIn = err?.name === 'UnauthorizedError' || err?.constructor?.name === 'UnauthorizedError'
+      const said = server.transport?.stderr?.split('\n').at(-1)
       server.status = signIn ? 'signin' : 'error'
-      server.error = signIn ? null : String(err.message || err).slice(0, 300)
+      server.error = signIn ? null : [String(err.message || err), said].filter(Boolean).join(': ').slice(0, 300)
       server.connection = null
       server.transport = null
     }
@@ -221,10 +292,11 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
   async function disconnect(name) {
     const server = servers.get(name)
     if (!server) return
-    const connection = server.connection
+    const { connection, transport } = server
     server.connection = null
     server.transport = null
     if (connection) await connection.close().catch(() => {})
+    else if (transport) await transport.close().catch(() => {})
   }
 
   // brings one server in line with its switches; connecting and closing
@@ -235,8 +307,10 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
     const enabled = effective(name)
     if (enabled === server.enabled && (enabled ? server.status !== 'disabled' : true)) return
     server.enabled = enabled
-    if (enabled) connect(name).catch(() => {})
-    else {
+    if (enabled) {
+      server.status = 'idle'
+      if (awake) connect(name).catch(() => {})
+    } else {
       server.status = 'disabled'
       server.error = null
       disconnect(name).catch(() => {})
@@ -254,9 +328,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       return [...servers.values()].filter((s) => s.enabled && (s.status === 'idle' || s.status === 'connecting' || retryable(s))).map((s) => s.name)
     },
     ready(ms) {
-      for (const server of servers.values()) {
-        if ((server.enabled && server.status === 'idle') || retryable(server)) connect(server.name).catch(() => {})
-      }
+      wake()
       if (!connecting.size) return Promise.resolve()
       let timer
       return Promise.race([
@@ -264,7 +336,12 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
         new Promise((resolve) => { timer = setTimeout(resolve, ms) }),
       ]).finally(() => clearTimeout(timer))
     },
+    // the session is in use: its servers start, and stay until it has gone idleMs unused
+    wake,
+    // its servers closed now, as after idleMs unused
+    rest,
     connectAll() {
+      touch()
       const pending = []
       for (const server of servers.values()) {
         if (server.enabled) pending.push(connect(server.name))
@@ -290,7 +367,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
         const server = servers.get(name)
         if (!server) {
           register(name, command, scope)
-          if (servers.get(name).enabled) connect(name).catch(() => {})
+          if (awake && servers.get(name).enabled) connect(name).catch(() => {})
           continue
         }
         server.scope = scope
@@ -298,7 +375,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
           server.command = command
           disconnect(name).catch(() => {})
           server.status = server.enabled ? 'idle' : 'disabled'
-          if (server.enabled) connect(name).catch(() => {})
+          if (awake && server.enabled) connect(name).catch(() => {})
         }
         apply(name)
       }
@@ -323,7 +400,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
         registry = next
       }
       register(name, command, scope)
-      if (servers.get(name).enabled) await connect(name)
+      if (servers.get(name).enabled) { touch(); await connect(name) }
       else onChange()
     },
     async update(name, command) {
@@ -345,7 +422,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       server.status = server.enabled ? 'idle' : 'disabled'
       server.error = null
       onChange()
-      if (server.enabled) await connect(name)
+      if (server.enabled) { touch(); await connect(name) }
     },
     async remove(name) {
       const scope = servers.get(name)?.scope
@@ -379,6 +456,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       apply(name)
     },
     reconnect(name) {
+      touch()
       return disconnect(name).then(() => connect(name))
     },
     // a browser sign-in to a server that asks for one; open is handed the
@@ -389,6 +467,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       const spec = parseServerSpec(server.command)
       if (spec.type !== 'http') throw new Error(`${name} runs on this computer and has no sign-in`)
       await browserSignIn(spec.url, open ? { open } : {})
+      touch()
       await disconnect(name)
       await connect(name)
     },
@@ -397,6 +476,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       if (!server) return
       const spec = parseServerSpec(server.command)
       if (spec.type === 'http') forgetSignIn(spec.url)
+      touch()
       await disconnect(name)
       await connect(name)
     },
@@ -413,26 +493,29 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
         error: s.error,
         // a server whose line cannot be read is listed with its error, and never hides the others
         signedIn: (() => { try { const spec = parseServerSpec(s.command); return spec.type === 'http' && hasSignIn(spec.url) } catch { return false } })(),
-        toolCount: s.connection?.tools.length || 0,
-        tools: (s.connection?.tools || []).map((t) => ({ name: t.name, description: t.description || '', schema: t.schema ?? null })),
+        // a resting server's tools are the ones it had, which it has again once the session wakes
+        toolCount: (s.connection?.tools ?? (s.status === 'idle' ? s.known : [])).length,
+        tools: (s.connection?.tools ?? (s.status === 'idle' ? s.known : [])).map((t) => ({ name: t.name, description: t.description || '', schema: t.schema ?? null })),
       }))
     },
     tools() {
       return [...servers.values()]
         .filter((s) => s.connection && s.enabled)
-        .flatMap((s) => s.connection.tools)
+        .flatMap((s) => s.connection.tools.map((tool) => liveTool(s, tool)))
     },
     closeAll() {
+      awake = false
+      clearTimeout(idleTimer)
+      idleTimer = null
       return Promise.allSettled([...servers.keys()].map(disconnect))
     },
     terminateAll() {
+      awake = false
+      clearTimeout(idleTimer)
+      idleTimer = null
       for (const server of servers.values()) {
-        const pid = server.transport?.pid
-        if (pid) {
-          try {
-            process.kill(pid, 'SIGTERM')
-          } catch {}
-        }
+        if (server.transport?.terminate) server.transport.terminate()
+        else if (server.transport?.pid) { try { process.kill(server.transport.pid, 'SIGTERM') } catch {} }
       }
     },
   }
