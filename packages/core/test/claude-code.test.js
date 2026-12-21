@@ -26,6 +26,23 @@ test('Claude Code runs without permission prompts and with pico taking questions
   assert.ok(!claudeArgs({ fork: true }).includes('--fork-session'), 'nothing to fork without a session to resume')
 })
 
+test('a standalone session has only its host\'s prompt and the tools it names, and nothing of the user\'s', async (t) => {
+  const args = claudeArgs({ standalone: { tools: ['Bash', 'Read'] }, systemPromptFile: '/p.md' })
+  const after = (flag) => args[args.indexOf(flag) + 1]
+  assert.deepEqual([after('--tools'), after('--setting-sources'), after('--system-prompt-snapshot'), after('--system-prompt-file')], ['Bash,Read', '', 'off', '/p.md'])
+  assert.ok(args.includes('--strict-mcp-config') && args.includes('--disable-slash-commands'))
+  const { spawn, spawned } = fakeClaude([text('m1', 'Hi.')])
+  const engine = createClaudeCodeEngine({ spawn, standalone: { tools: ['Bash'] }, systemPrompt: () => 'Only this.', bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  await turn(engine, [{ role: 'user', content: 'hello' }])
+  const { options } = spawned[0]
+  assert.deepEqual([options.standalone, options.systemPrompt, options.appendSystemPrompt], [{ tools: ['Bash'] }, 'Only this.', undefined])
+})
+
+test('texts side by side in a message stay apart in a transcript', () => {
+  assert.match(seedText([{ role: 'user', content: [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }] }], 'x'), /User:\none\n\ntwo\n/)
+})
+
 test('a host can take more of Claude Code\'s own tools away, through the engine to the process', async (t) => {
   const args = claudeArgs({ disallowedTools: ['Task', 'AskUserQuestion'] })
   assert.equal(args[args.indexOf('--disallowedTools') + 1], 'AskUserQuestion,EnterWorktree,ExitWorktree,Task')

@@ -38,7 +38,11 @@ const DISALLOWED = ['AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
 // `disallowedTools` are more of Claude Code's own tools for the host to take away
 // `asking` is a run that is only asked what it knows (current-model.js) and never
 // sent a message: it reads the user's settings, and starts none of their servers or hooks
-export function claudeArgs({ asking = false, model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
+// `standalone` ({ tools }) is a session the host shapes alone: its system prompt is the whole prompt,
+// `tools` are all of Claude Code's own it gets, and nothing of the user's Claude Code comes along
+// (settings, skills, CLAUDE.md files, MCP servers, claude.ai connectors). The prompt is read again on
+// every start, where Claude Code would otherwise repeat the session's first one
+export function claudeArgs({ asking = false, standalone = null, model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     // pico and its hosts run without permission prompts, as the user runs
@@ -50,6 +54,12 @@ export function claudeArgs({ asking = false, model, effort, resume, fork, sessio
     '--forward-subagent-text',
   ]
   if (oneShot) args.push('--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', '')
+  else if (standalone) {
+    args.push(
+      '--tools', standalone.tools.join(','), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands',
+      '--system-prompt-snapshot', 'off', '--settings', '{"attribution":{"commit":"","pr":""}}',
+    )
+  }
   if (asking) args.push('--no-session-persistence', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}')
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)

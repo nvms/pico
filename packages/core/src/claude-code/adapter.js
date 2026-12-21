@@ -47,7 +47,7 @@ const readText = (path) => {
   try { return existsSync(path) ? readFileSync(path, 'utf8') : null } catch { return null }
 }
 
-export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, resolveModel = spawn === spawnClaude ? currentModel : async () => null, askPermissions = false, disallowedTools = [] } = {}) {
+export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, resolveModel = spawn === spawnClaude ? currentModel : async () => null, askPermissions = false, disallowedTools = [], standalone = null } = {}) {
   const sessions = new Map()
 
   function session(id) {
@@ -125,10 +125,12 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       sessionId: entry.resume && !entry.fork ? null : entry.id,
       oneShot: entry.ephemeral,
       disallowedTools,
+      standalone,
       ...(entry.ephemeral ? {} : { mcpConfig: mcpConfig(entry.servers) }),
       ...(askPermissions && !entry.ephemeral ? { canUseTool: (request) => askPermission(entry, request) } : {}),
-      // a one-shot question is answered from its own instructions alone, not as a coding agent in a project
-      ...(entry.systemPrompt ? { [entry.ephemeral ? 'systemPrompt' : 'appendSystemPrompt']: entry.systemPrompt } : {}),
+      // a one-shot question is answered from its own instructions alone, not as a coding agent in a
+      // project, and a standalone session has only its host's
+      ...(entry.systemPrompt ? { [entry.ephemeral || standalone ? 'systemPrompt' : 'appendSystemPrompt']: entry.systemPrompt } : {}),
       onMessage: (message) => { if (entry.proc === proc) onMessage(entry, message) },
       onExit: (ended) => {
         if (entry.proc !== proc) return

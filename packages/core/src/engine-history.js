@@ -55,9 +55,18 @@ export function partText(part) {
   return null
 }
 
+// two texts side by side are separate texts, so a blank line keeps them apart
 function messageText(message) {
   if (typeof message.content === 'string') return message.content
-  return (message.content ?? []).map((part) => partText(part) ?? (part.type === 'image' ? '[image]' : '')).filter(Boolean).join('')
+  let out = ''
+  let last = null
+  for (const part of message.content ?? []) {
+    const text = partText(part) ?? (part.type === 'image' ? '[image]' : '')
+    if (!text) continue
+    out += (part.type === 'text' && last === 'text' ? '\n\n' : '') + text
+    last = part.type
+  }
+  return out
 }
 
 // a conversation as plain text, for a model that cannot be handed the
