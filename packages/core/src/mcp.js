@@ -125,6 +125,24 @@ export async function createMcpTransport(command) {
   return createStdioTransport({ command: spec.command, args: spec.args, env: { ...process.env, ...spec.env } })
 }
 
+// one server connected on its own, outside any session's runtime, for a
+// host that keeps its own servers: its tools as a runtime gives them (under
+// the server's name), and `close` to end it. `onClose` hears a connection
+// that ends by itself. A server that cannot be reached throws with what it
+// last said
+export async function connectServer(name, command, { onClose = () => {} } = {}) {
+  const transport = await createMcpTransport(command)
+  transport.onclose = onClose
+  try {
+    const connection = await connectMCP({ name, prefix: name, transport: () => transport })
+    return { tools: connection.tools, close: () => connection.close().catch(() => {}) }
+  } catch (err) {
+    transport.close().catch(() => {})
+    const said = transport.stderr?.split('\n').filter(Boolean).at(-1)
+    throw new Error([String(err.message || err), said].filter(Boolean).join(': ').slice(0, 300))
+  }
+}
+
 // a server as parseServerSpec reads it, from its parts
 export function formatServerSpec(spec) {
   const quote = (value) => (/^[^\s"']+$/.test(value) ? value : value.includes('"') ? `'${value}'` : `"${value}"`)
