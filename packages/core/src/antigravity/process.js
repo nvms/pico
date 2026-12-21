@@ -2,9 +2,10 @@
 // unmodified, which signs in, keeps its login and talks to Google itself.
 // pico never reads or passes on agy's credentials.
 
-import { mkdtempSync, rmSync, writeFileSync, watch, readFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, watch, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { agyDataDir } from './conversations.js'
 
 // these make agy use an API key or a Cloud project in place of the Google
 // sign-in, silently; a session in pico always runs on the subscription
@@ -59,4 +60,20 @@ export function pageCatcher() {
 // runs; questions still come, and go to the person. A host that gates
 // tools runs it with its permission requests, which the host answers
 export const AGY_ARGS = ['acp', '--dangerously-skip-permissions']
-export const agyArgs = ({ askPermissions = false } = {}) => (askPermissions ? ['acp'] : AGY_ARGS)
+export const agyArgs = ({ askPermissions = false, env = process.env } = {}) => (askPermissions ? ['acp', '--cli_dir_name', askingSettings(env)] : AGY_ARGS)
+
+// agy writes files in its workspace without asking unless its settings say to ask. A gated session
+// reads its settings from a folder of its own: the person's, with that rule added, so theirs stay
+// as they are and the sign-in and conversations are shared
+const SETTINGS_DIR = 'pico'
+const ASK_FIRST = 'write_file(*)'
+
+function askingSettings(env) {
+  const data = agyDataDir(env)
+  let own = {}
+  try { own = JSON.parse(readFileSync(join(data, 'settings.json'), 'utf8')) ?? {} } catch {}
+  const ask = [...new Set([...(own.permissions?.ask ?? []), ASK_FIRST])]
+  mkdirSync(join(data, SETTINGS_DIR), { recursive: true })
+  writeFileSync(join(data, SETTINGS_DIR, 'settings.json'), `${JSON.stringify({ ...own, permissions: { ...own.permissions, ask } }, null, 2)}\n`)
+  return SETTINGS_DIR
+}

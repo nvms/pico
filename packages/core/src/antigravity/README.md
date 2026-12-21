@@ -29,6 +29,7 @@ Antigravity is one of the agents pico reaches over ACP (`../acp/README.md`). `ag
 
 - **Plan only.** API keys and Google Cloud settings (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT` and the like) are removed from agy's environment, or agy would bill them instead.
 - **No permission prompts.** agy runs with `--dangerously-skip-permissions`, as pico does. A question agy means for the person (a permission request whose call id starts `interaction_`) goes through pico's `ask_user`; any other permission is allowed once.
+- **Gated sessions.** A host that gives `canUseTool` gets every permission request instead, with `as`, the pico tool the call amounts to. agy writes files in its workspace without asking unless its settings say to, so a gated session runs with `--cli_dir_name pico`: a settings folder of its own beside the person's, holding their settings plus an ask rule for file writes. A refusal ends agy's turn without agy learning why, so the adapter sends it the reason and the turn goes on.
 - **Compaction.** agy compacts its own context, so pico doesn't auto-compact these sessions. A manual compact summarizes with the same model in a session of its own.
 - **Notes mid-turn** reach agy between tool rounds as a prompt sent while the turn runs, which agy folds into it.
 

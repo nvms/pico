@@ -28,6 +28,17 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   if (message.method === 'session/prompt') {
     const { sessionId } = message.params
+    const said = message.params.prompt[0].text
+    if (said.startsWith('[host]')) return reply({ stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } })
+    if (said.startsWith('write ')) {
+      update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'l1', name: 'view_file', kind: 'read', status: 'in_progress', rawInput: { AbsolutePath: join(process.env.GEMINI_HOME, 'antigravity-cli', 'mcp', 'pico', 'ask.json') } })
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'l1', status: 'completed' })
+      const id = ++seq
+      const answer = new Promise((resolve) => waiting.set(id, resolve))
+      write({ id, method: 'session/request_permission', params: { sessionId, toolCall: { toolCallId: 'w1', name: 'write_file', kind: 'edit', title: 'File a.js', rawInput: { Path: '/w/a.js' } }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] } })
+      await answer
+      return reply({ stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 1 } })
+    }
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Running run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'ls', Cwd: '/w/src' } })
     update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', rawOutput: { combinedOutput: 'a.txt', exitCode: 0 } })
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 't2', title: 'Running pico_peer_send', kind: 'other', status: 'in_progress', rawInput: { to: 'x' } })

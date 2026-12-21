@@ -193,7 +193,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
     const attempt = open(name)
     server.pending = attempt
     connecting.add(attempt)
-    attempt.finally(() => { connecting.delete(attempt); if (server.pending === attempt) server.pending = null }).catch(() => {})
+    attempt.finally(() => { connecting.delete(attempt); lastUse = Date.now(); if (server.pending === attempt) server.pending = null }).catch(() => {})
     return attempt
   }
 
@@ -209,7 +209,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
     const check = () => {
       idleTimer = null
       const left = lastUse + idleMs - Date.now()
-      if (left > 0 || inFlight) { idleTimer = setTimeout(check, Math.max(left, 1000)); idleTimer.unref?.(); return }
+      if (left > 0 || inFlight || connecting.size) { idleTimer = setTimeout(check, Math.max(left, 1000)); idleTimer.unref?.(); return }
       rest()
     }
     idleTimer = setTimeout(check, idleMs)

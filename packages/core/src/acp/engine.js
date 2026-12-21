@@ -411,7 +411,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       if (host.canUseTool) {
         const call = params.toolCall ?? {}
         const decision = await Promise.resolve()
-          .then(() => host.canUseTool({ tool: picoMeta(call).agentTool ?? call.title ?? call.kind ?? 'tool', input: call.rawInput ?? {}, kind: call.kind ?? null, toolCallId: call.toolCallId ?? null }))
+          .then(() => host.canUseTool({ tool: picoMeta(call).agentTool ?? call.title ?? call.kind ?? 'tool', input: call.rawInput ?? {}, kind: call.kind ?? null, toolCallId: call.toolCallId ?? null, as: toolOf(call, host.cwd) }))
           .catch((error) => ({ allow: false, message: String(error?.message || error) }))
         if (!decision?.allow) {
           const reject = rejectOption(options)

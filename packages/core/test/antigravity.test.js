@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +30,10 @@ test('agy\'s tool calls are labelled with the pico tools they amount to', () => 
   assert.equal(mcpTool({ title: 'Running pico_peer_send' }, ['pico']), 'peer_send')
   assert.equal(mcpTool({ title: 'Running mcp_pico_ask_user' }, ['pico']), 'ask_user')
   assert.equal(mcpTool({ title: 'Running picture_view' }, ['pico']), null)
+  const mcp = (ServerName) => ({ name: 'call_mcp_tool', kind: 'execute', title: 'MCP Tool find', rawInput: { ServerName, ToolName: 'find', Arguments: { q: 'x' } } })
+  assert.deepEqual(picoTool(mcp('pico'), '/p', ['pico']), { tool: { name: 'find', args: { q: 'x' } }, bridged: true })
+  assert.deepEqual(picoTool(mcp('github'), '/p', ['pico']), { tool: { name: 'github_find', args: { q: 'x' } } })
+  assert.deepEqual(picoTool({ name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls', toolSummary: 'List files' } }, '/p'), { tool: { name: 'bash', args: { command: 'ls', description: 'List files' } } })
 })
 
 test('the adapter passes agy through with pico\'s rules applied', async (t) => {
@@ -67,4 +71,43 @@ test('the adapter passes agy through with pico\'s rules applied', async (t) => {
   assert.deepEqual(read.locations, [{ path: '/w/README.md' }])
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'pico', 'antigravity-models.json'), 'utf8')), [{ id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }])
   assert.ok(!existsSync(join(dir, 'gemini', 'antigravity-cli', 'conversations', `${session.sessionId}.db`)), 'a one-question session leaves nothing in agy\'s history')
+})
+
+test('a gated session asks before it writes, by settings of its own, and a refusal reaches agy with its reason', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pico-agy-gated-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const data = join(dir, 'gemini', 'antigravity-cli')
+  mkdirSync(data, { recursive: true })
+  const own = JSON.stringify({ trustedWorkspaces: ['/w'], permissions: { ask: ['command(rm)'], allow: ['command(git)'] } })
+  writeFileSync(join(data, 'settings.json'), own)
+  const home = process.env.PICO_HOME
+  process.env.PICO_HOME = join(dir, 'pico')
+  t.after(() => { if (home === undefined) delete process.env.PICO_HOME; else process.env.PICO_HOME = home })
+  const logFile = join(dir, 'log')
+  const heard = []
+  const asked = []
+  const conn = connectAntigravity({
+    command: FAKE,
+    cwd: dir,
+    env: { FAKE_AGY_LOG: logFile, GEMINI_HOME: join(dir, 'gemini') },
+    askPermissions: true,
+    onNotification: (method, params) => heard.push(params.update),
+    onRequest: async (method, params) => {
+      asked.push(params.toolCall._meta.pico)
+      return { outcome: { outcome: 'selected', optionId: 'deny' }, _meta: { pico: { message: 'api holds a.js' } } }
+    },
+  })
+  t.after(() => conn.close())
+  await initialize(conn)
+  const session = await conn.request('session/new', { cwd: '/w', mcpServers: [] })
+  const result = await conn.request('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'write a.js' }] })
+
+  const log = readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.deepEqual(log[0].args, ['acp', '--cli_dir_name', 'pico'])
+  assert.deepEqual(JSON.parse(readFileSync(join(data, 'pico', 'settings.json'), 'utf8')), { trustedWorkspaces: ['/w'], permissions: { ask: ['command(rm)', 'write_file(*)'], allow: ['command(git)'] } })
+  assert.equal(readFileSync(join(data, 'settings.json'), 'utf8'), own)
+  assert.deepEqual(asked, [{ tool: { name: 'edit', args: { path: 'a.js' } }, agentTool: 'write_file' }])
+  assert.deepEqual(log.filter((e) => e.method === 'session/prompt').map((e) => e.params.prompt[0].text), ['write a.js', '[host] your write_file call was refused: api holds a.js'])
+  assert.deepEqual(result, { stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 2 } })
+  assert.ok(!heard.some((u) => u.toolCallId === 'l1'), 'reading its notes on the client\'s tools is not shown')
 })
