@@ -124,6 +124,7 @@ export function picoContent(blocks = []) {
 
 // a permission an agent asks for, answered as pico runs: allowed, once
 export const allowOption = (options = []) => options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always') ?? null
+export const rejectOption = (options = []) => options.find((o) => o.kind === 'reject_once') ?? options.find((o) => o.kind === 'reject_always') ?? null
 
 // an agent's question to the person, as pico's ask_user takes it
 export function questionOf({ toolCall = {}, options = [] }) {

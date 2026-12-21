@@ -29,6 +29,7 @@ Claude Code is one of the agents pico reaches over ACP (`../acp/README.md`). The
 
 - **Subscription only.** `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from the child's environment. Either one would make Claude Code bill the API, silently.
 - **No permission prompts.** Claude Code runs with `--dangerously-skip-permissions`, as pico does. Questions go through pico's `ask_user`, so `AskUserQuestion` is disallowed, and so are `EnterWorktree` and `ExitWorktree` because the host owns worktrees.
+- **Gated tools.** A host that passes `host.canUseTool({ tool, input })` to the engine's `run` gets Claude Code with its permission checks instead (`--permission-prompt-tool stdio`): each tool use it would ask about reaches the callback, which answers `{ allow: true }` or `{ allow: false, message }`. Antigravity takes the same callback and then runs `agy acp` without skipping permissions.
 - **Compaction.** Claude Code compacts its own context, so pico doesn't auto-compact these sessions. A manual compact summarizes with the same model in a bare session.
 - **Subagents.** Claude's subagents show in pico's activity list, with their tool calls and reports. Background tasks are turned off (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`): work that outlives a turn would be invisible to pico.
 

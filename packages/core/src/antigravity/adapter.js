@@ -14,7 +14,7 @@
 
 import { spawnAgent } from '../acp/connect.js'
 import { modelsOffered, shortPath } from '../acp/translate.js'
-import { AGY_ARGS, agyEnv } from './process.js'
+import { agyArgs, agyEnv } from './process.js'
 import { agyCommand, writeCatalog } from './models.js'
 import { agyDataDir, forgetConversation } from './conversations.js'
 
@@ -84,7 +84,7 @@ const located = (call) => {
   return path ? { ...call, locations: [{ path }] } : call
 }
 
-export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, onRequest = async () => null, onExit = () => {}, command = agyCommand() }) {
+export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, onRequest = async () => null, onExit = () => {}, command = agyCommand(), askPermissions = false }) {
   // per agy session: the MCP servers it was given, its folder, and
   // whether it is only for one question
   const sessions = new Map()
@@ -99,7 +99,11 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
     const meta = picoTool(call, session.cwd, session.servers)
     return { ...params, update: { ...call, _meta: { ...call._meta, pico: { ...call._meta?.pico, ...meta } } } }
   }
-  const normalizePermission = (params) => (String(params.toolCall?.toolCallId ?? '').startsWith('interaction_') ? { ...params, _meta: { ...params._meta, pico: { ...params._meta?.pico, question: true } } } : params)
+  const normalizePermission = (params) => {
+    if (String(params.toolCall?.toolCallId ?? '').startsWith('interaction_')) return { ...params, _meta: { ...params._meta, pico: { ...params._meta?.pico, question: true } } }
+    const tool = agyToolName(params.toolCall)
+    return tool ? { ...params, toolCall: { ...params.toolCall, _meta: { ...params.toolCall._meta, pico: { ...params.toolCall._meta?.pico, agentTool: tool } } } } : params
+  }
 
   if (!command) {
     queueMicrotask(() => onExit({ error: new Error('The Antigravity CLI is not installed on this machine'), stderr: '' }))
@@ -107,7 +111,7 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
   }
   const conn = spawnAgent({
     command,
-    args: AGY_ARGS,
+    args: agyArgs({ askPermissions }),
     cwd,
     env: agyEnv({ ...process.env, ...env }),
     missing: 'The Antigravity CLI is not installed on this machine',

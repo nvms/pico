@@ -12,6 +12,11 @@
 // returned as `engineState`, which the controller saves with the session
 // so a restart resumes it, and a forked pico session forks it where the
 // agent can.
+//
+// A host that gates tools passes `host.canUseTool({ tool, input, kind, toolCallId })`,
+// answering { allow: true } or { allow: false, message }: the agent then
+// runs with its permission checks, and every permission it asks for is
+// answered by the callback. Without it the agent runs without them.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,7 +26,7 @@ import { makeWriteEdit } from '../reversible-edit.js'
 import { createBridge } from '../tool-bridge.js'
 import { initialize } from './connect.js'
 import { fingerprint, seedText, splitTurn, transcriptText, unseen } from '../engine-history.js'
-import { allowOption, callPath, changesFile, chosenOption, diffsOf, modelOption, picoMeta, questionOf, resultText, thoughtOption, thoughtValue, toolOf, usageOf, userBlocks } from './translate.js'
+import { allowOption, rejectOption, callPath, changesFile, chosenOption, diffsOf, modelOption, picoMeta, questionOf, resultText, thoughtOption, thoughtValue, toolOf, usageOf, userBlocks } from './translate.js'
 
 const IDLE_MS = 10 * 60 * 1000
 // how long a cancelled turn may take to wind down before the agent is
@@ -76,9 +81,11 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     entry.bridge = await bridge()
     // a connection that was replaced may still speak after the next one
     // opens; only the current one reaches the turn
+    entry.gated = !!host.canUseTool
     const conn = connect({
       cwd: host.cwd,
       env: host.env,
+      askPermissions: entry.gated,
       onNotification: (method, params) => { if (entry.conn === conn) entry.onNotification?.(method, params) },
       onRequest: async (method, params) => {
         if (entry.conn === conn && entry.onRequest) return entry.onRequest(method, params)
@@ -135,7 +142,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     const saved = host.engineState ? { ...host.engineState, sessionId: host.engineState.sessionId ?? host.engineState.claudeSessionId } : null
     const known = entry.sessionId ? entry : saved?.sessionId ? saved : null
     const fresh = known ? unseen(history, known.synced) : null
-    if (entry.conn && !fresh) stop(entry)
+    if (entry.conn && (!fresh || entry.gated !== !!host.canUseTool)) stop(entry)
     let input = fresh
     let seed = null
     const failed = (error) => ({ messages: [], usage: null, lastPromptTokens: 0, interrupted: true, stalled: false, error: String(error.message || error) })
@@ -375,6 +382,17 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
         return chosen ? { outcome: { outcome: 'selected', optionId: chosen.optionId } } : { outcome: { outcome: 'cancelled' } }
       }
       const allow = allowOption(options)
+      if (host.canUseTool) {
+        const call = params.toolCall ?? {}
+        const decision = await Promise.resolve()
+          .then(() => host.canUseTool({ tool: picoMeta(call).agentTool ?? call.title ?? call.kind ?? 'tool', input: call.rawInput ?? {}, kind: call.kind ?? null, toolCallId: call.toolCallId ?? null }))
+          .catch((error) => ({ allow: false, message: String(error?.message || error) }))
+        if (!decision?.allow) {
+          const reject = rejectOption(options)
+          const message = { _meta: { pico: { message: decision?.message || 'not allowed' } } }
+          return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId }, ...message } : { outcome: { outcome: 'cancelled' }, ...message }
+        }
+      }
       return allow ? { outcome: { outcome: 'selected', optionId: allow.optionId } } : { outcome: { outcome: 'cancelled' } }
     }
 

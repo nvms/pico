@@ -411,3 +411,75 @@ test('an edit keeps its diff and what rewind needs to undo it', async (t) => {
   assert.equal(entry.revert.path, file)
   assert.deepEqual(entry.revert.splices, [{ start: 6, oldText: 'beta', newText: 'BETA' }])
 })
+
+test('a host that gates tools runs Claude Code with its permission checks and answers them', async () => {
+  assert.ok(!claudeArgs({ gated: true }).includes('--dangerously-skip-permissions'))
+  assert.deepEqual(claudeArgs({ gated: true }).slice(7, 9), ['--permission-prompt-tool', 'stdio'])
+
+  // a scripted claude asks twice, then prints the answers it got
+  const fake = join(mkdtempSync(join(tmpdir(), 'pico-test-')), 'claude')
+  writeFileSync(fake, `#!/bin/sh
+printf '%s\\n' "$*" | grep -q -- --dangerously-skip-permissions && printf '{"type":"skipped"}\\n'
+printf '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/p/a.js"},"tool_use_id":"tu1"}}\\n'
+printf '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"tu2"}}\\n'
+n=0
+while read -r line; do
+  case "$line" in *control_response*) printf '{"type":"answer","line":%s}\\n' "$line"; n=$((n+1)) ;; esac
+  [ $n -ge 2 ] && break
+done
+`)
+  chmodSync(fake, 0o755)
+  const asked = []
+  const answers = []
+  const messages = await new Promise((resolve) => {
+    const seen = []
+    spawnClaude({
+      command: fake,
+      cwd: tmpdir(),
+      env: {},
+      canUseTool: async (request) => { asked.push(request.tool_name); return request.tool_name === 'Edit' ? { behavior: 'deny', message: 'held by b' } : { behavior: 'allow' } },
+      onMessage: (m) => { seen.push(m); if (m.type === 'answer') answers.push(m.line.response) },
+      onExit: () => resolve(seen),
+    })
+  })
+  assert.ok(!messages.some((m) => m.type === 'skipped'))
+  assert.deepEqual(asked, ['Edit', 'Bash'])
+  const byId = Object.fromEntries(answers.map((a) => [a.request_id, a.response]))
+  assert.deepEqual(byId.r1, { behavior: 'deny', message: 'held by b' })
+  assert.deepEqual(byId.r2, { behavior: 'allow', updatedInput: { command: 'ls' } })
+})
+
+test('the engine passes Claude Code\'s permission requests to the host\'s canUseTool', async (t) => {
+  const { spawn, spawned } = fakeClaude([])
+  const decisions = []
+  const engine = createClaudeCodeEngine({
+    spawn: (options) => {
+      const proc = spawn(options)
+      proc.send = (content) => {
+        proc.sent.push(content)
+        setTimeout(async () => {
+          decisions.push(await options.canUseTool({ tool_name: 'Edit', input: { file_path: '/p/a.js' }, tool_use_id: 'tu1' }))
+          decisions.push(await options.canUseTool({ tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: 'tu2' }))
+          options.onMessage({ type: 'result', is_error: false, session_id: SESSION })
+        }, 1)
+        return true
+      }
+      return proc
+    },
+    bridge: async () => fakeBridge(),
+  })
+  t.after(() => engine.releaseAll())
+  const asked = []
+  const canUseTool = ({ tool, input }) => { asked.push({ tool, input }); return tool === 'Edit' ? { allow: false, message: 'b holds a.js' } : { allow: true } }
+  await turn(engine, [{ role: 'user', content: 'edit a.js' }], { host: { sessionId: 'pico-1', cwd: '/p', env: {}, canUseTool } })
+  assert.deepEqual(asked, [{ tool: 'Edit', input: { file_path: '/p/a.js' } }, { tool: 'Bash', input: { command: 'ls' } }])
+  assert.deepEqual(decisions, [{ behavior: 'deny', message: 'b holds a.js' }, { behavior: 'allow' }])
+
+  // without a callback nothing is asked, as before
+  const plain = fakeClaude([[]])
+  const ungated = createClaudeCodeEngine({ spawn: plain.spawn, bridge: async () => fakeBridge() })
+  t.after(() => ungated.releaseAll())
+  await turn(ungated, [{ role: 'user', content: 'hi' }])
+  assert.equal(plain.spawned[0].options.canUseTool, undefined)
+  assert.ok(spawned[0].options.canUseTool)
+})

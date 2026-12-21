@@ -40,7 +40,7 @@ export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, c
   return createAcpEngine({
     provider: CLAUDE_CODE_PROVIDER,
     label: 'Claude Code',
-    connect: ({ cwd, env, ...handlers }) => connectAgent((client, control) => agent(client, control, { cwd, env, ...process }), handlers),
+    connect: ({ cwd, env, askPermissions, ...handlers }) => connectAgent((client, control) => agent(client, control, { cwd, env, askPermissions, ...process }), handlers),
     systemPrompt,
     covered: COVERED_TOOLS,
     offer,

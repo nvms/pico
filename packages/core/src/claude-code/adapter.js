@@ -14,6 +14,9 @@
 // - A prompt sent while one runs is folded into the running turn, as
 //   Claude Code takes a message sent mid-turn; both answer when it ends.
 // - `_meta.pico.ephemeral` opens a bare session: no tools, nothing saved.
+// - With `askPermissions`, Claude Code runs with its permission checks and
+//   each tool use it would ask about becomes a session/request_permission
+//   to the client; without it, permissions are skipped.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -36,7 +39,7 @@ const readText = (path) => {
   try { return existsSync(path) ? readFileSync(path, 'utf8') : null } catch { return null }
 }
 
-export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude } = {}) {
+export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, askPermissions = false } = {}) {
   const sessions = new Map()
 
   function session(id) {
@@ -72,6 +75,30 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
 
   const send = (entry, update) => client.notify('session/update', { sessionId: entry.id, update })
 
+  // Claude Code's permission request as ACP's, and the client's answer as Claude Code's
+  const ALLOW = { optionId: 'allow', name: 'Allow', kind: 'allow_once' }
+  const REJECT = { optionId: 'reject', name: 'Reject', kind: 'reject_once' }
+  async function askPermission(entry, request) {
+    const name = request.tool_name
+    const input = request.input ?? {}
+    const path = toolPath(input)
+    const reply = await client.request('session/request_permission', {
+      sessionId: entry.id,
+      toolCall: {
+        toolCallId: request.tool_use_id ?? randomUUID(),
+        title: callTitle(name, input, entry.cwd),
+        kind: acpKind(name),
+        rawInput: input,
+        ...(path ? { locations: [{ path }] } : {}),
+        _meta: { pico: { agentTool: name } },
+      },
+      options: [ALLOW, REJECT],
+    })
+    const outcome = reply?.outcome
+    if (outcome?.outcome === 'selected' && outcome.optionId === ALLOW.optionId) return { behavior: 'allow' }
+    return { behavior: 'deny', message: reply?._meta?.pico?.message || 'The host did not allow this tool use.' }
+  }
+
   // the process for a session, started as its options say
   function processFor(entry) {
     if (entry.proc?.alive) return entry.proc
@@ -86,6 +113,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       sessionId: entry.resume && !entry.fork ? null : entry.id,
       oneShot: entry.ephemeral,
       ...(entry.ephemeral ? {} : { mcpConfig: mcpConfig(entry.servers) }),
+      ...(askPermissions && !entry.ephemeral ? { canUseTool: (request) => askPermission(entry, request) } : {}),
       // a one-shot question is answered from its own instructions alone, not as a coding agent in a project
       ...(entry.systemPrompt ? { [entry.ephemeral ? 'systemPrompt' : 'appendSystemPrompt']: entry.systemPrompt } : {}),
       onMessage: (message) => { if (entry.proc === proc) onMessage(entry, message) },

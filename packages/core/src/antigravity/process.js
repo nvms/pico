@@ -56,5 +56,7 @@ export function pageCatcher() {
 }
 
 // agy as pico runs it: an ACP agent, with no permission prompts, as pico
-// runs; questions still come, and go to the person
+// runs; questions still come, and go to the person. A host that gates
+// tools runs it with its permission requests, which the host answers
 export const AGY_ARGS = ['acp', '--dangerously-skip-permissions']
+export const agyArgs = ({ askPermissions = false } = {}) => (askPermissions ? ['acp'] : AGY_ARGS)

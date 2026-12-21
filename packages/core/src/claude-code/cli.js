@@ -33,12 +33,14 @@ const DISALLOWED = ['AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
 // the place of Claude Code's own prompt, `appendSystemPromptFile` goes after
 // it. Prompts and the MCP config go by file because Linux refuses a single
 // argument over 128 KB, which a project's AGENTS.md alone can pass
-export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false }) {
+// `gated` asks the caller about each tool use Claude Code would ask the user
+// about, as can_use_tool control requests, in place of skipping permissions
+export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false }) {
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     // pico and its hosts run without permission prompts, as the user runs
-    // Claude Code itself
-    '--dangerously-skip-permissions',
+    // Claude Code itself, unless the host gates tools
+    ...(gated ? ['--permission-prompt-tool', 'stdio'] : ['--dangerously-skip-permissions']),
     '--disallowedTools', DISALLOWED.join(','),
     // a subagent's text and thinking, not only its tool calls, so pico can
     // show what it is doing
@@ -75,14 +77,17 @@ function writeArgFiles({ mcpConfig, systemPrompt, appendSystemPrompt }) {
   }
 }
 
-export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, mcpConfig, systemPrompt, appendSystemPrompt, ...options }) {
+// `canUseTool({ tool_name, input, tool_use_id })` answers Claude Code's
+// permission requests with { behavior: 'allow' } or { behavior: 'deny', message };
+// without it permissions are skipped
+export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, mcpConfig, systemPrompt, appendSystemPrompt, canUseTool, ...options }) {
   // background tasks keep running after a turn ends, where pico cannot see
   // them and the idle stop would kill them; in the foreground, subagents
   // still run in parallel, and the turn waits for them
   const token = claudeToken({ ...process.env, ...env })
   const childEnv = { ...claudeEnv({ ...process.env, ...env }), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...(token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {}) }
   const argFiles = writeArgFiles({ mcpConfig, systemPrompt, appendSystemPrompt })
-  const child = spawn(command, claudeArgs({ ...options, ...argFiles.files }), { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(command, claudeArgs({ ...options, ...argFiles.files, gated: !!canUseTool }), { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map()
   let stderr = ''
   let exited = false
@@ -105,13 +110,27 @@ export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, m
       return
     }
     if (message.type === 'control_request') {
-      // permissions are skipped, so a tool request should never come; if
-      // one does, it is allowed rather than left to hang the turn
       const request = message.request ?? {}
-      const response = request.subtype === 'can_use_tool'
-        ? { subtype: 'success', request_id: message.request_id, response: { behavior: 'allow', updatedInput: request.input } }
-        : { subtype: 'error', request_id: message.request_id, error: `pico does not handle ${request.subtype}` }
-      write({ type: 'control_response', response })
+      const answer = (response) => write({ type: 'control_response', response })
+      if (request.subtype !== 'can_use_tool') {
+        answer({ subtype: 'error', request_id: message.request_id, error: `pico does not handle ${request.subtype}` })
+        return
+      }
+      // with permissions skipped a tool request should never come; if one
+      // does, it is allowed rather than left to hang the turn
+      const allow = { behavior: 'allow', updatedInput: request.input }
+      if (!canUseTool) {
+        answer({ subtype: 'success', request_id: message.request_id, response: allow })
+        return
+      }
+      Promise.resolve()
+        .then(() => canUseTool(request))
+        .catch((error) => ({ behavior: 'deny', message: String(error?.message || error) }))
+        .then((decision) => answer({
+          subtype: 'success',
+          request_id: message.request_id,
+          response: decision?.behavior === 'allow' ? allow : { behavior: 'deny', message: decision?.message || 'not allowed' },
+        }))
       return
     }
     onMessage(message)
