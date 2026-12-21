@@ -9,7 +9,10 @@ import { forgetClaudeToken, keepClaudeToken } from '../claude-code/token.js'
 import { flat, lastSaid, runOnScreen } from './screen.js'
 
 const TOKEN = /sk-ant-oat[0-9]+-[A-Za-z0-9_-]{20,}/
-const LINK = /https:\/\/\S+\/oauth\/authorize\?\S*state=\S+/
+
+// the sign-in links Claude Code printed, whatever their query looks like. The space or line end after
+// one says it arrived whole
+export const signInLinks = (text) => String(text).match(/https:\/\/\S+\/oauth\/authorize\?\S+(?=\s)/g) ?? []
 
 export const status = async () => {
   const claude = await claudeCodeStatus()
@@ -27,7 +30,7 @@ export async function start({ keep = true } = {}) {
   let cancelled = false
   const found = (screen) => flat(screen).match(TOKEN)?.[0] ?? null
   const page = new Promise((resolve) => {
-    const check = (screen) => { const url = flat(screen).match(LINK)?.[0]; if (url) { off(); resolve({ url }) } }
+    const check = (screen) => { const url = signInLinks(flat(screen))[0]; if (url) { off(); resolve({ url }) } }
     const off = run.onScreen(check)
   })
   const done = new Promise((resolve, reject) => {
