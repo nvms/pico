@@ -21,8 +21,13 @@
 // `host.disallowedTools` names more of the agent's own tools to take away
 // for this turn; a session whose list changes is started again (resumed)
 // with the new one.
+//
+// The model a turn runs on, as the agent reports it (`_meta.pico.model`),
+// is streamed as `{ type: 'model', model }` and returned as `model`; it is
+// never the name asked for. An agent whose program changed on disk since it
+// started, as an update does, is started again (resumed) before the next turn.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { hydrateImages } from '../agent.js'
 import { makeDiff } from '../tools/diff.js'
@@ -57,6 +62,15 @@ export const isSignInRequired = (error) => error?.code === -32000 || /^No browse
 // pico's tool bridge as ACP names an MCP server
 const acpServer = ({ name, command, args, env }) => ({ name, command, args, env: Object.entries(env).map(([key, value]) => ({ name: key, value })) })
 
+// which build of a program a path runs now; null when there is none
+function buildOf(path) {
+  try {
+    const file = realpathSync(path)
+    const { size, mtimeMs } = statSync(file)
+    return `${file} ${size} ${mtimeMs}`
+  } catch { return null }
+}
+
 const readText = (path) => {
   try { return existsSync(path) ? readFileSync(path, 'utf8') : null } catch { return null }
 }
@@ -64,9 +78,9 @@ const readText = (path) => {
 // `provider` names the models this engine runs (`<provider>/<model>`),
 // `label` the agent as the person knows it, `connect(handlers)` opens a
 // connection to it, `systemPrompt(host)` is what pico adds to the agent's
-// own instructions, `covered` the pico tools the agent has its own of, and
+// own instructions, `program()` is the path of the program it runs, `covered` the pico tools the agent has its own of, and
 // `offer(tool)` how a pico tool is described to it
-export function createAcpEngine({ provider, label, connect, systemPrompt, covered: ownTools = COVERED_TOOLS, offer = (tool) => tool, idleMs = IDLE_MS, bridge = createBridge }) {
+export function createAcpEngine({ provider, label, connect, systemPrompt, program = () => null, covered: ownTools = COVERED_TOOLS, offer = (tool) => tool, idleMs = IDLE_MS, bridge = createBridge }) {
   const signInRequired = `${label} is not signed in on this machine`
   const local = (name) => (String(name).startsWith(`${provider}/`) ? name.slice(provider.length + 1) : name)
   // per pico session: its connection, bridge, agent session, and which
@@ -89,6 +103,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     // opens; only the current one reaches the turn
     entry.gated = !!host.canUseTool
     entry.disallowed = disallowedKey(host)
+    entry.build = buildOf(program())
     const conn = connect({
       cwd: host.cwd,
       env: host.env,
@@ -150,7 +165,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     const saved = host.engineState ? { ...host.engineState, sessionId: host.engineState.sessionId ?? host.engineState.claudeSessionId } : null
     const known = entry.sessionId ? entry : saved?.sessionId ? saved : null
     const fresh = known ? unseen(history, known.synced) : null
-    if (entry.conn && (!fresh || entry.gated !== !!host.canUseTool || entry.disallowed !== disallowedKey(host))) stop(entry)
+    if (entry.conn && (!fresh || entry.gated !== !!host.canUseTool || entry.disallowed !== disallowedKey(host) || entry.build !== buildOf(program()))) stop(entry)
     let input = fresh
     let seed = null
     const failed = (error) => ({ messages: [], usage: null, lastPromptTokens: 0, interrupted: true, stalled: false, error: String(error.message || error) })
@@ -192,6 +207,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     let lastPrompt = 0
     let interrupted = false
     let error = null
+    let answering = null
     const round = () => {
       const last = rounds.at(-1)
       if (last && !last.notes && !last.answered) return last
@@ -346,6 +362,8 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
       const parent = picoMeta(update).parentToolCallId
       if (parent && subagents.has(parent)) return onSubagentUpdate(subagents.get(parent), update)
       if (parent) return
+      const reportedModel = picoMeta(update).model
+      if (reportedModel && reportedModel !== answering) { answering = reportedModel; onStream({ type: 'model', model: answering }) }
       switch (update.sessionUpdate) {
         case 'agent_message_chunk':
           if (update.content?.type === 'text' && update.content.text) { round().text += update.content.text; onStream({ type: 'content', content: update.content.text }) }
@@ -477,6 +495,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     }
     return {
       messages: collected,
+      model: answering,
       usage,
       lastPromptTokens: lastPrompt,
       interrupted: interrupted || !!error,

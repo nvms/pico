@@ -5,7 +5,7 @@ import { basename } from 'node:path'
 import { connectAgent } from '../acp/connect.js'
 import { createAcpEngine } from '../acp/engine.js'
 import { createClaudeCodeAgent } from './adapter.js'
-import { CLAUDE_CODE_PROVIDER } from './models.js'
+import { CLAUDE_CODE_PROVIDER, claudeCommand } from './models.js'
 
 const HOST_NOTE = `You are running inside pico, an agent runtime, possibly within kagent, a desktop workspace where several agent sessions work side by side. Besides your own tools, the host's tools are available under mcp__pico__: ask_user asks the user questions (use it instead of AskUserQuestion), peer_list and peer_send message other agent sessions, schedule_wakeup schedules a note to your future self, and the host may add more, such as terminals and a browser. Messages that begin with [system notification] or [peer input ...] come from the host or from other agents, not from the user.`
 
@@ -34,14 +34,15 @@ const FOR_CLAUDE = {
 }
 const offer = (tool) => (FOR_CLAUDE[tool.name] ? { ...tool, description: FOR_CLAUDE[tool.name] + tool.description } : tool)
 
-// `spawn` and `command` reach the adapter, for a test's scripted Claude Code;
+// `spawn`, `command` and `resolveModel` reach the adapter, for a test's scripted Claude Code;
 // `disallowedTools` are Claude Code tools a host takes away, such as its Task
 // tool for a host that starts subagents itself
-export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, command, disallowedTools, ...options } = {}) {
-  const process = { ...(spawn ? { spawn } : {}), ...(command ? { command } : {}), ...(disallowedTools?.length ? { disallowedTools } : {}) }
+export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, command, resolveModel, disallowedTools, ...options } = {}) {
+  const process = { ...(spawn ? { spawn } : {}), ...(resolveModel ? { resolveModel } : {}), ...(command ? { command } : {}), ...(disallowedTools?.length ? { disallowedTools } : {}) }
   return createAcpEngine({
     provider: CLAUDE_CODE_PROVIDER,
     label: 'Claude Code',
+    program: () => command ?? claudeCommand(),
     // the host's tools taken away for a turn join the ones taken away for good
     connect: ({ cwd, env, askPermissions, disallowedTools: more = [], ...handlers }) => {
       const taken = [...new Set([...(process.disallowedTools ?? []), ...more])]

@@ -59,7 +59,8 @@ test('the adapter passes agy through with pico\'s rules applied', async (t) => {
   assert.deepEqual(log[0], { args: ['acp', '--dangerously-skip-permissions'], apiKey: null })
   assert.deepEqual(log.find((e) => e.method === 'session/new').params._meta, { antigravity: { systemPrompt: { append: 'the host note' } } })
   assert.equal(log.find((e) => 'answered' in e).answered.outcome.optionId, 'a', 'its question is marked as one')
-  const [command, output, mcp, read] = heard
+  const [model, command, output, mcp, read] = heard
+  assert.equal(model._meta.pico.model, 'gemini-3.8-flash', 'the model agy has the session on')
   assert.deepEqual(command._meta.pico.tool, { name: 'bash', args: { command: 'ls', cwd: 'src' } })
   assert.deepEqual(output.content, [{ type: 'content', content: { type: 'text', text: 'a.txt' } }])
   assert.deepEqual(mcp._meta.pico, { tool: { name: 'peer_send', args: { to: 'x' } }, bridged: true })

@@ -16,10 +16,13 @@ Claude Code is one of the agents pico reaches over ACP (`../acp/README.md`). The
 | `cli.js` | Spawns `claude -p` with stream-json in and out; the control requests (initialize, interrupt) |
 | `translate.js` | Pure mapping: Claude's tools, results, usage and content to ACP's |
 | `engine.js` | The ACP engine over the adapter, with what pico tells Claude Code and the tools it does not offer it |
+| `current-model.js` | The model an alias names now |
 | `models.js` | The model catalog (`claude-code/fable`, `opus`, `sonnet`, `haiku`) and the sign-in check |
 | `token.js` | The long-lived token Claude Code runs with, where pico keeps one |
 
 **Sessions.** An ACP session's id is Claude Code's own session id (`--session-id`), so a session resumes with `--resume` after any restart and forks with `--fork-session`. Changing the model or effort restarts the process on the same session.
+
+**Models.** Claude Code settles an alias such as `opus` as its process starts and keeps the answer for that process's life, whether or not it resumes a session. So before each prompt the adapter asks a fresh process what the alias names now (`current-model.js`, about 0.1s and no model call) and restarts a session's process that is on another model; the engine restarts one whose `claude` was updated on disk. The model each turn ran on, as the API names it, is reported to the host (`{ type: 'model', model }`).
 
 **Tools.** Claude's tool calls carry the pico tool each amounts to (`Bash` as `bash`, `Edit` as `edit`), and an edit's update carries the whole file before and after, so the transcript shows the diff and rewind can undo it. pico tools Claude Code has its own version of are not offered over the bridge; pico's subagent tool is offered only for other providers' models.
 

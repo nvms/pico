@@ -4,7 +4,7 @@
 import { basename, dirname, isAbsolute, relative } from 'node:path'
 import { createAcpEngine, HOST_NOTE } from '../acp/engine.js'
 import { connectAntigravity } from './adapter.js'
-import { ANTIGRAVITY_PROVIDER } from './models.js'
+import { agyCommand, ANTIGRAVITY_PROVIDER } from './models.js'
 
 // agy reads the AGENTS.md and GEMINI.md files of the project it works in
 // itself; any other instructions pico would give its own models (a global
@@ -23,5 +23,5 @@ export function systemPrompt({ contextFiles = [], memoryIndexText = '', cwd } = 
 }
 
 export function createAntigravityEngine({ connect = connectAntigravity, ...options } = {}) {
-  return createAcpEngine({ provider: ANTIGRAVITY_PROVIDER, label: 'Antigravity', connect, systemPrompt, ...options })
+  return createAcpEngine({ provider: ANTIGRAVITY_PROVIDER, label: 'Antigravity', program: () => agyCommand(), connect, systemPrompt, ...options })
 }

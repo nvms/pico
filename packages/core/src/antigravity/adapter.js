@@ -10,10 +10,11 @@
 //   that starts a subagent, say so
 // - a permission agy means as a question to the person is marked as one
 // - the models a session offers are kept as the catalog (models.js)
+// - the model a session is on, as agy names it, is reported with each prompt
 // - a session opened for one question is removed from agy's history
 
 import { spawnAgent } from '../acp/connect.js'
-import { modelsOffered, shortPath } from '../acp/translate.js'
+import { modelOption, modelsOffered, shortPath } from '../acp/translate.js'
 import { agyArgs, agyEnv } from './process.js'
 import { agyCommand, writeCatalog } from './models.js'
 import { agyDataDir, forgetConversation } from './conversations.js'
@@ -90,7 +91,22 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
   const sessions = new Map()
   const known = (sessionId) => sessions.get(sessionId) ?? { servers: [], cwd, ephemeral: false }
 
+  // the model agy says the session is on, from the options it reports
+  const noteModel = (sessionId, configOptions) => {
+    const model = modelOption(configOptions ?? undefined)?.currentValue
+    if (model && sessions.has(sessionId)) sessions.get(sessionId).model = String(model)
+  }
+  const reportModel = (sessionId) => {
+    const { model } = known(sessionId)
+    if (model) onNotification('session/update', { sessionId, update: { sessionUpdate: 'session_info_update', _meta: { pico: { model } } } })
+  }
+
   const normalizeUpdate = (params) => {
+    if (params.update?.sessionUpdate === 'config_option_update') {
+      const before = known(params.sessionId).model
+      noteModel(params.sessionId, params.update.configOptions)
+      if (known(params.sessionId).model !== before) reportModel(params.sessionId)
+    }
     const update = withOutput(params.update ?? {})
     if (update !== params.update) params = { ...params, update }
     if (update.sessionUpdate !== 'tool_call' && !(update.sessionUpdate === 'tool_call_update' && (update.title || update.rawInput))) return params
@@ -129,13 +145,16 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
 
   async function request(method, params = {}) {
     const opens = ['session/new', 'session/resume', 'session/load', 'session/fork'].includes(method)
+    if (method === 'session/prompt') reportModel(params.sessionId)
     const result = await conn.request(method, opens ? outgoing(params) : params)
     if (opens) {
       const sessionId = result?.sessionId ?? params.sessionId
       sessions.set(sessionId, { servers: (params.mcpServers ?? []).map((s) => s.name), cwd: params.cwd ?? cwd, ephemeral: !!params._meta?.pico?.ephemeral })
       const models = modelsOffered(result?.configOptions)
       if (models.length) writeCatalog(models)
+      noteModel(sessionId, result?.configOptions)
     }
+    if (method === 'session/set_config_option') noteModel(params.sessionId, result?.configOptions)
     if (method === 'session/close' && known(params.sessionId).ephemeral) forgetConversation(params.sessionId, { dir: agyDataDir({ ...process.env, ...env }) })
     return result
   }

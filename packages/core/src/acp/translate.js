@@ -14,6 +14,7 @@
 // - on any update: `parentToolCallId`, for a subagent's own traffic
 // - on a permission request: `question`, one meant for the person
 // - on usage_update: `usage`, the turn's usage so far in pico's shape
+// - on session_info_update: `model`, the exact model answering
 
 import { isAbsolute, relative } from 'node:path'
 import { partText } from '../engine-history.js'

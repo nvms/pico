@@ -7,6 +7,11 @@
 //   with --resume after any restart, and forks with --fork-session.
 // - The model and effort are session options; changing one restarts the
 //   process on the same session.
+// - A process keeps the model its alias named when it started, so before each
+//   prompt that model is compared with what the alias names now
+//   (current-model.js), and a process left behind is restarted on the session.
+// - The model that answers, as the API names it, is reported as
+//   `_meta.pico.model`.
 // - Claude's tool calls become ACP tool calls, labelled with the pico tool
 //   each amounts to; an edit's update carries the whole file before and
 //   after, so a client can show the change and undo it.
@@ -24,6 +29,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { RpcError } from '../acp/rpc.js'
 import { spawnClaude } from './cli.js'
+import { bareModel, currentModel, settledModel } from './current-model.js'
 import { claudeCommand, FAMILIES } from './models.js'
 import { acpKind, addUsage, callTitle, claudeContent, emptyUsage, mcpConfig, picoTool, promptSize, SUBAGENT_TOOLS, toolPath, toolResultText, usageOf } from './translate.js'
 
@@ -41,7 +47,7 @@ const readText = (path) => {
   try { return existsSync(path) ? readFileSync(path, 'utf8') : null } catch { return null }
 }
 
-export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, askPermissions = false, disallowedTools = [] } = {}) {
+export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, resolveModel = spawn === spawnClaude ? currentModel : async () => null, askPermissions = false, disallowedTools = [] } = {}) {
   const sessions = new Map()
 
   function session(id) {
@@ -64,6 +70,9 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       resume: from.resume ?? null,
       fork: !!from.fork,
       proc: null,
+      // the options the process started with, and the model it settled on
+      started: null,
+      settled: null,
       turn: null,
     }
     sessions.set(id, entry)
@@ -73,6 +82,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
   function stop(entry) {
     entry.proc?.close()
     entry.proc = null
+    entry.settled = null
   }
 
   const send = (entry, update) => client.notify('session/update', { sessionId: entry.id, update })
@@ -136,26 +146,61 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       },
     })
     entry.proc = proc
-    // from here on the session exists on Claude Code's side, under its own id
+    entry.started = { model: entry.model, effort: entry.effort }
+    return proc
+  }
+
+  // the process for the next prompt: the one running, unless its options changed or its alias now
+  // names another model; then one started again on the same session
+  async function currentProcess(entry) {
+    if (entry.proc && (entry.started.model !== entry.model || entry.started.effort !== entry.effort)) stop(entry)
+    const proc = processFor(entry)
+    if (entry.ephemeral) return
+    const [settled, now] = await Promise.all([
+      entry.settled ?? settledModel(proc.initialized, entry.model),
+      resolveModel({ command, cwd: entry.cwd, env, model: entry.model }).catch(() => null),
+    ])
+    if (entry.proc !== proc) return
+    entry.settled = settled
+    if (!settled || !now || settled === now) return
+    stop(entry)
+    processFor(entry)
+  }
+
+  const answer = (turn) => ({ stopReason: turn.cancelled ? 'cancelled' : 'end_turn', usage: turn.usage })
+
+  // sends a prompt to the session's process; from then on the session exists on Claude Code's
+  // side, under its own id
+  function deliver(entry, content) {
+    if (!entry.proc?.send(content)) return false
     entry.resume = entry.id
     entry.fork = false
-    return proc
+    return true
+  }
+
+  function reportModel(entry, model) {
+    // a message Claude Code wrote itself names no real model
+    if (!model || model === '<synthetic>' || entry.turn.model === model) return
+    entry.turn.model = model
+    send(entry, { sessionUpdate: 'session_info_update', _meta: { pico: { model } } })
   }
 
   // ---- one turn's messages, as ACP updates ----
 
   function onMessage(entry, message) {
+    if (message.type === 'system' && message.subtype === 'init' && message.model) entry.settled = bareModel(message.model)
     const turn = entry.turn
     if (!turn) return
     const parent = message.parent_tool_use_id ?? null
     const meta = (extra = {}) => ({ _meta: { pico: { ...(parent ? { parentToolCallId: parent } : {}), ...extra } } })
     if (message.type === 'stream_event' && !parent) {
       const event = message.event
-      if (event.type === 'message_start') { turn.streaming = event.message?.id ?? null; countUsage(entry, turn.streaming, event.message?.usage) }
+      if (event.type === 'message_start') { reportModel(entry, event.message?.model); turn.streaming = event.message?.id ?? null; countUsage(entry, turn.streaming, event.message?.usage) }
       else if (event.type === 'message_delta') countUsage(entry, turn.streaming, event.usage)
       else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) send(entry, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.delta.text } })
       else if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta' && event.delta.thinking) send(entry, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta.thinking } })
     } else if (message.type === 'assistant') {
+      if (!parent) reportModel(entry, message.message?.model)
       for (const block of message.message?.content ?? []) {
         // the main agent's text came as it streamed; a subagent's comes whole
         if (block.type === 'text' && block.text && parent) send(entry, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: block.text }, ...meta() })
@@ -209,7 +254,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       }
     } else if (message.type === 'result') {
       entry.turn = null
-      const reply = { stopReason: turn.cancelled ? 'cancelled' : 'end_turn', usage: turn.usage }
+      const reply = answer(turn)
       const failure = message.is_error && !turn.cancelled ? new RpcError(message.result || message.errors?.join('; ') || message.subtype || 'Claude Code failed') : null
       for (const waiter of turn.waiters) failure ? waiter.reject(failure) : waiter.resolve(reply)
     }
@@ -271,16 +316,22 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       return new Promise((resolve, reject) => {
         // a prompt sent while a turn runs joins it, and answers with it
         if (entry.turn) {
-          entry.turn.waiters.push({ resolve, reject })
-          entry.proc?.send(content)
+          const running = entry.turn
+          running.waiters.push({ resolve, reject })
+          running.begun.then(() => { if (entry.turn === running) deliver(entry, content) })
           return
         }
-        entry.turn = { waiters: [{ resolve, reject }], uses: new Map(), raws: new Map(), usage: emptyUsage(), streaming: null, cancelled: false }
-        const proc = processFor(entry)
-        if (!proc.send(content)) {
+        const turn = { waiters: [{ resolve, reject }], uses: new Map(), raws: new Map(), usage: emptyUsage(), streaming: null, model: null, cancelled: false }
+        entry.turn = turn
+        const end = (settle) => {
           entry.turn = null
-          reject(new RpcError(proc.stderr || 'Claude Code is not running'))
+          for (const waiter of turn.waiters) settle(waiter)
         }
+        turn.begun = currentProcess(entry).then(() => {
+          if (entry.turn !== turn) return
+          if (turn.cancelled) end((waiter) => waiter.resolve(answer(turn)))
+          else if (!deliver(entry, content)) end((waiter) => waiter.reject(new RpcError(entry.proc?.stderr || 'Claude Code is not running')))
+        }, (error) => { if (entry.turn === turn) end((waiter) => waiter.reject(error)) })
       })
     },
     'session/close': ({ sessionId }) => {

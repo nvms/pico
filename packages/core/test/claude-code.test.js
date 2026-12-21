@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { claudeArgs, claudeEnv, spawnClaude } from '../src/claude-code/cli.js'
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cliModel, claudeCodeModels } from '../src/claude-code/models.js'
@@ -508,4 +508,118 @@ test('the engine passes Claude Code\'s permission requests to the host\'s canUse
   await turn(ungated, [{ role: 'user', content: 'hi' }])
   assert.equal(plain.spawned[0].options.canUseTool, undefined)
   assert.ok(spawned[0].options.canUseTool)
+})
+
+// ---- which model answers ----
+
+// a `claude` whose `opus` names whatever `release.opus` said when it started, as the real one does
+function releasedClaude(release, replies) {
+  const spawned = []
+  const spawn = (options) => {
+    const id = options.model === 'opus' ? release.opus : options.model
+    const proc = { options, id, sent: [], alive: true, initialized: Promise.resolve({ models: [{ value: 'opus', resolvedModel: id }] }) }
+    spawned.push(proc)
+    return Object.assign(proc, {
+      send(content) {
+        proc.sent.push(content)
+        const said = replies.shift() ?? 'ok'
+        setTimeout(() => {
+          options.onMessage({ type: 'system', subtype: 'init', model: id })
+          options.onMessage({ type: 'stream_event', event: { type: 'message_start', message: { id: `m${spawned.length}-${proc.sent.length}`, model: id } } })
+          options.onMessage({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: said } } })
+          options.onMessage({ type: 'result', subtype: 'success', is_error: false })
+        }, 1)
+        return true
+      },
+      interrupt: async () => null,
+      close() { proc.alive = false },
+    })
+  }
+  return { spawn, spawned, resolveModel: async ({ model }) => (model === 'opus' ? release.opus : null) }
+}
+
+// a conversation played turn by turn on one engine
+function conversation(engine) {
+  let history = []
+  let engineState = null
+  return async (text, modelName = 'claude-code/opus') => {
+    history = [...history, { role: 'user', content: text }]
+    const out = await turn(engine, history, { modelName, host: { sessionId: 'pico-1', cwd: '/p', env: {}, engineState } })
+    history = [...history, ...out.result.messages]
+    engineState = out.result.engineState
+    return out
+  }
+}
+
+test('each turn reports the exact model that answered, never the alias', async (t) => {
+  const claude = releasedClaude({ opus: 'claude-opus-5-5' }, [])
+  const engine = createClaudeCodeEngine({ ...claude, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const { result, events } = await conversation(engine)('one')
+  assert.equal(result.model, 'claude-opus-5-5')
+  assert.deepEqual(events[0], { type: 'model', model: 'claude-opus-5-5' }, 'before anything it wrote')
+  assert.equal(events.filter((e) => e.type === 'model').length, 1)
+})
+
+test('an alias that names a newer model restarts the process on the same session before the next turn', async (t) => {
+  const release = { opus: 'claude-opus-5-5' }
+  const { spawned, ...claude } = releasedClaude(release, [])
+  const engine = createClaudeCodeEngine({ ...claude, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const say = conversation(engine)
+  await say('one')
+  await say('two')
+  assert.equal(spawned.length, 1, 'nothing changed, so the process stays')
+  release.opus = 'claude-opus-5-6'
+  const { result } = await say('three')
+  assert.equal(result.model, 'claude-opus-5-6')
+  assert.equal(spawned.length, 2)
+  assert.equal(spawned[0].alive, false)
+  assert.equal(spawned[1].options.resume, spawned[0].options.sessionId)
+  assert.deepEqual(spawned[1].sent, [[{ type: 'text', text: 'three' }]], 'the session is resumed, not told over')
+})
+
+test('a process that starts on an outdated model is replaced before it is sent anything, still as a new session', async (t) => {
+  const release = { opus: 'claude-opus-5-5' }
+  const { spawned, ...claude } = releasedClaude(release, [])
+  const engine = createClaudeCodeEngine({ ...claude, resolveModel: async () => (release.opus = 'claude-opus-5-6'), bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const { result } = await conversation(engine)('one')
+  assert.equal(result.model, 'claude-opus-5-6')
+  assert.deepEqual(spawned.map((p) => p.sent.length), [0, 1])
+  assert.equal(spawned[1].options.resume, null, 'there is no session to resume yet')
+  assert.equal(spawned[1].options.sessionId, spawned[0].options.sessionId)
+})
+
+test('choosing another model restarts the process, and one whose current model cannot be learned stays', async (t) => {
+  const { spawned, ...claude } = releasedClaude({ opus: 'claude-opus-5-6' }, [])
+  const engine = createClaudeCodeEngine({ ...claude, resolveModel: async () => { throw new Error('offline') }, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const say = conversation(engine)
+  await say('one')
+  await say('two')
+  assert.equal(spawned.length, 1)
+  const { result } = await say('three', 'claude-code/claude-opus-5-5')
+  assert.equal(result.model, 'claude-opus-5-5')
+  assert.equal(spawned.length, 2)
+  assert.equal(spawned[1].options.resume, spawned[0].options.sessionId)
+})
+
+test('a `claude` updated on disk restarts the process on the same session', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pico-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const command = join(dir, 'claude')
+  writeFileSync(command, 'one')
+  const { spawned, ...claude } = releasedClaude({ opus: 'claude-opus-5-6' }, [])
+  const engine = createClaudeCodeEngine({ ...claude, command, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const say = conversation(engine)
+  await say('one')
+  await say('two')
+  assert.equal(spawned.length, 1)
+  writeFileSync(command, 'a newer build')
+  await say('three')
+  assert.equal(spawned.length, 2)
+  assert.equal(spawned[1].options.resume, spawned[0].options.sessionId)
+  assert.deepEqual(spawned[1].sent, [[{ type: 'text', text: 'three' }]])
 })

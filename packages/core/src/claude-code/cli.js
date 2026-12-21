@@ -36,7 +36,9 @@ const DISALLOWED = ['AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
 // `gated` asks the caller about each tool use Claude Code would ask the user
 // about, as can_use_tool control requests, in place of skipping permissions;
 // `disallowedTools` are more of Claude Code's own tools for the host to take away
-export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
+// `asking` is a run that is only asked what it knows (current-model.js) and never
+// sent a message: it reads the user's settings, and starts none of their servers or hooks
+export function claudeArgs({ asking = false, model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     // pico and its hosts run without permission prompts, as the user runs
@@ -48,6 +50,7 @@ export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFi
     '--forward-subagent-text',
   ]
   if (oneShot) args.push('--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', '')
+  if (asking) args.push('--no-session-persistence', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}')
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
   if (resume) args.push('--resume', resume)
@@ -162,9 +165,11 @@ export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, m
     })
   }
 
-  request('initialize').catch(() => {})
+  const initialized = request('initialize').catch(() => null)
 
   return {
+    // what Claude Code says of itself as it starts, its models among it; null when it stopped first
+    initialized,
     get alive() { return !exited },
     get stderr() { return stderr.trim() },
     send: (content) => write({ type: 'user', message: { role: 'user', content } }),
