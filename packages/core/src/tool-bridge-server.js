@@ -42,7 +42,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await as
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const reply = await ask({ op: 'call', name: request.params.name, args: request.params.arguments ?? {} })
   if (reply.error) return { content: [{ type: 'text', text: reply.error }], isError: true }
-  return { content: [{ type: 'text', text: reply.result }] }
+  return { content: reply.content }
 })
 
 await server.connect(new StdioServerTransport())

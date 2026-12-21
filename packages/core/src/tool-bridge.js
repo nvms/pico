@@ -45,6 +45,13 @@ export function inputSchema(schema = {}) {
   return { type: 'object', properties, ...(required.length ? { required } : {}) }
 }
 
+// What a tool returned, as MCP content. A tool that shows something returns MCP's own shape,
+// `{ content: [{ type: 'text', text }, { type: 'image', mimeType, data }] }`, which goes as it is;
+// anything else goes as text.
+export const isContent = (result) => Array.isArray(result?.content) && result.content.length > 0
+  && result.content.every((part) => (part?.type === 'text' && typeof part.text === 'string') || (part?.type === 'image' && !!part.data && !!part.mimeType))
+const contentOf = (result) => (isContent(result) ? result.content : [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result ?? null) }])
+
 export async function createBridge() {
   const dir = await mkdtemp(join(tmpdir(), 'pico-bridge-'))
   await chmod(dir, 0o700)
@@ -99,8 +106,7 @@ export async function createBridge() {
       // and result land on the tool call the transcript already shows
       await claim(message.name, message.args)
       try {
-        const result = await tool.execute(message.args ?? {})
-        return { result: typeof result === 'string' ? result : JSON.stringify(result ?? null) }
+        return { content: contentOf(await tool.execute(message.args ?? {})) }
       } catch (error) {
         return { error: String(error.message || error) }
       }
