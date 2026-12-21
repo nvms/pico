@@ -34,14 +34,15 @@ const DISALLOWED = ['AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
 // it. Prompts and the MCP config go by file because Linux refuses a single
 // argument over 128 KB, which a project's AGENTS.md alone can pass
 // `gated` asks the caller about each tool use Claude Code would ask the user
-// about, as can_use_tool control requests, in place of skipping permissions
-export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false }) {
+// about, as can_use_tool control requests, in place of skipping permissions;
+// `disallowedTools` are more of Claude Code's own tools for the host to take away
+export function claudeArgs({ model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     // pico and its hosts run without permission prompts, as the user runs
     // Claude Code itself, unless the host gates tools
     ...(gated ? ['--permission-prompt-tool', 'stdio'] : ['--dangerously-skip-permissions']),
-    '--disallowedTools', DISALLOWED.join(','),
+    '--disallowedTools', [...new Set([...DISALLOWED, ...disallowedTools])].join(','),
     // a subagent's text and thinking, not only its tool calls, so pico can
     // show what it is doing
     '--forward-subagent-text',

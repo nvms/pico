@@ -26,6 +26,16 @@ test('Claude Code runs without permission prompts and with pico taking questions
   assert.ok(!claudeArgs({ fork: true }).includes('--fork-session'), 'nothing to fork without a session to resume')
 })
 
+test('a host can take more of Claude Code\'s own tools away, through the engine to the process', async (t) => {
+  const args = claudeArgs({ disallowedTools: ['Task', 'AskUserQuestion'] })
+  assert.equal(args[args.indexOf('--disallowedTools') + 1], 'AskUserQuestion,EnterWorktree,ExitWorktree,Task')
+  const { spawn, spawned } = fakeClaude([text('m1', 'Hi.')])
+  const engine = createClaudeCodeEngine({ spawn, disallowedTools: ['Task'], bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  await turn(engine, [{ role: 'user', content: 'hello' }])
+  assert.deepEqual(spawned[0].options.disallowedTools, ['Task'])
+})
+
 test('a prompt larger than Linux allows in one argument reaches Claude Code by file, removed once it exits', async () => {
   const fake = join(mkdtempSync(join(tmpdir(), 'pico-test-')), 'claude')
   writeFileSync(fake, `#!/bin/sh

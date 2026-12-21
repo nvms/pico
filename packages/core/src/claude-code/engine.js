@@ -34,9 +34,11 @@ const FOR_CLAUDE = {
 }
 const offer = (tool) => (FOR_CLAUDE[tool.name] ? { ...tool, description: FOR_CLAUDE[tool.name] + tool.description } : tool)
 
-// `spawn` and `command` reach the adapter, for a test's scripted Claude Code
-export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, command, ...options } = {}) {
-  const process = { ...(spawn ? { spawn } : {}), ...(command ? { command } : {}) }
+// `spawn` and `command` reach the adapter, for a test's scripted Claude Code;
+// `disallowedTools` are Claude Code tools a host takes away, such as its Task
+// tool for a host that starts subagents itself
+export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, command, disallowedTools, ...options } = {}) {
+  const process = { ...(spawn ? { spawn } : {}), ...(command ? { command } : {}), ...(disallowedTools?.length ? { disallowedTools } : {}) }
   return createAcpEngine({
     provider: CLAUDE_CODE_PROVIDER,
     label: 'Claude Code',

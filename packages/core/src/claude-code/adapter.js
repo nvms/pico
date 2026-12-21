@@ -17,6 +17,8 @@
 // - With `askPermissions`, Claude Code runs with its permission checks and
 //   each tool use it would ask about becomes a session/request_permission
 //   to the client; without it, permissions are skipped.
+// - `disallowedTools` takes more of Claude Code's own tools away, for a host
+//   with its own version of them.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -39,7 +41,7 @@ const readText = (path) => {
   try { return existsSync(path) ? readFileSync(path, 'utf8') : null } catch { return null }
 }
 
-export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, askPermissions = false } = {}) {
+export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { command = claudeCommand(), cwd: defaultCwd = process.cwd(), env = {}, spawn = spawnClaude, askPermissions = false, disallowedTools = [] } = {}) {
   const sessions = new Map()
 
   function session(id) {
@@ -112,6 +114,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       fork: entry.fork,
       sessionId: entry.resume && !entry.fork ? null : entry.id,
       oneShot: entry.ephemeral,
+      disallowedTools,
       ...(entry.ephemeral ? {} : { mcpConfig: mcpConfig(entry.servers) }),
       ...(askPermissions && !entry.ephemeral ? { canUseTool: (request) => askPermission(entry, request) } : {}),
       // a one-shot question is answered from its own instructions alone, not as a coding agent in a project
