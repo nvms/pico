@@ -17,6 +17,10 @@
 // answering { allow: true } or { allow: false, message }: the agent then
 // runs with its permission checks, and every permission it asks for is
 // answered by the callback. Without it the agent runs without them.
+//
+// `host.disallowedTools` names more of the agent's own tools to take away
+// for this turn; a session whose list changes is started again (resumed)
+// with the new one.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,6 +33,8 @@ import { fingerprint, seedText, splitTurn, transcriptText, unseen } from '../eng
 import { allowOption, rejectOption, callPath, changesFile, chosenOption, diffsOf, modelOption, picoMeta, questionOf, resultText, thoughtOption, thoughtValue, toolOf, usageOf, userBlocks } from './translate.js'
 
 const IDLE_MS = 10 * 60 * 1000
+
+const disallowedKey = (host) => [...new Set(host.disallowedTools ?? [])].sort().join()
 // how long a cancelled turn may take to wind down before the agent is
 // stopped instead
 const CANCEL_GRACE_MS = 15000
@@ -82,10 +88,12 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     // a connection that was replaced may still speak after the next one
     // opens; only the current one reaches the turn
     entry.gated = !!host.canUseTool
+    entry.disallowed = disallowedKey(host)
     const conn = connect({
       cwd: host.cwd,
       env: host.env,
       askPermissions: entry.gated,
+      ...(host.disallowedTools?.length ? { disallowedTools: [...host.disallowedTools] } : {}),
       onNotification: (method, params) => { if (entry.conn === conn) entry.onNotification?.(method, params) },
       onRequest: async (method, params) => {
         if (entry.conn === conn && entry.onRequest) return entry.onRequest(method, params)
@@ -142,7 +150,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, covere
     const saved = host.engineState ? { ...host.engineState, sessionId: host.engineState.sessionId ?? host.engineState.claudeSessionId } : null
     const known = entry.sessionId ? entry : saved?.sessionId ? saved : null
     const fresh = known ? unseen(history, known.synced) : null
-    if (entry.conn && (!fresh || entry.gated !== !!host.canUseTool)) stop(entry)
+    if (entry.conn && (!fresh || entry.gated !== !!host.canUseTool || entry.disallowed !== disallowedKey(host))) stop(entry)
     let input = fresh
     let seed = null
     const failed = (error) => ({ messages: [], usage: null, lastPromptTokens: 0, interrupted: true, stalled: false, error: String(error.message || error) })

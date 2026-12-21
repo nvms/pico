@@ -36,6 +36,22 @@ test('a host can take more of Claude Code\'s own tools away, through the engine 
   assert.deepEqual(spawned[0].options.disallowedTools, ['Task'])
 })
 
+test('a host takes Claude Code tools away per turn, and a changed list starts the session again', async (t) => {
+  const { spawn, spawned } = fakeClaude([text('m1', 'One.'), text('m2', 'Two.'), text('m3', 'Three.')])
+  const engine = createClaudeCodeEngine({ spawn, disallowedTools: ['Task'], bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const host = (disallowedTools) => ({ host: { sessionId: 'pico-1', cwd: '/p', env: {}, disallowedTools } })
+  const first = await turn(engine, [{ role: 'user', content: 'one' }], host(['WebSearch']))
+  assert.deepEqual(spawned[0].options.disallowedTools, ['Task', 'WebSearch'])
+  const history = [{ role: 'user', content: 'one' }, ...first.result.messages]
+  const second = await turn(engine, [...history, { role: 'user', content: 'two' }], { ...host(['WebSearch']), host: { ...host(['WebSearch']).host, engineState: first.result.engineState } })
+  assert.equal(spawned.length, 1, 'the same list keeps the session running')
+  const later = [...history, { role: 'user', content: 'two' }, ...second.result.messages, { role: 'user', content: 'three' }]
+  await turn(engine, later, { host: { ...host([]).host, engineState: second.result.engineState } })
+  assert.equal(spawned.length, 2)
+  assert.deepEqual(spawned[1].options.disallowedTools, ['Task'])
+})
+
 test('a prompt larger than Linux allows in one argument reaches Claude Code by file, removed once it exits', async () => {
   const fake = join(mkdtempSync(join(tmpdir(), 'pico-test-')), 'claude')
   writeFileSync(fake, `#!/bin/sh

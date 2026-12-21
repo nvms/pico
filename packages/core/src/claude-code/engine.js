@@ -42,7 +42,11 @@ export function createClaudeCodeEngine({ agent = createClaudeCodeAgent, spawn, c
   return createAcpEngine({
     provider: CLAUDE_CODE_PROVIDER,
     label: 'Claude Code',
-    connect: ({ cwd, env, askPermissions, ...handlers }) => connectAgent((client, control) => agent(client, control, { cwd, env, askPermissions, ...process }), handlers),
+    // the host's tools taken away for a turn join the ones taken away for good
+    connect: ({ cwd, env, askPermissions, disallowedTools: more = [], ...handlers }) => {
+      const taken = [...new Set([...(process.disallowedTools ?? []), ...more])]
+      return connectAgent((client, control) => agent(client, control, { cwd, env, askPermissions, ...process, ...(taken.length ? { disallowedTools: taken } : {}) }), handlers)
+    },
     systemPrompt,
     covered: COVERED_TOOLS,
     offer,
