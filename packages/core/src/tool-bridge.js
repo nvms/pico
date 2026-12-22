@@ -15,10 +15,6 @@ import { fileURLToPath } from 'node:url'
 
 const SHIM = fileURLToPath(new URL('./tool-bridge-server.js', import.meta.url))
 
-// the MCP server's name, so the program sees pico's tools under it, as
-// Claude Code's mcp__pico__<name>
-export const BRIDGE_SERVER = 'pico'
-
 // ---- pico tool schemas to JSON Schema ----
 
 function jsonProperty(prop) {
@@ -52,7 +48,9 @@ export const isContent = (result) => Array.isArray(result?.content) && result.co
   && result.content.every((part) => (part?.type === 'text' && typeof part.text === 'string') || (part?.type === 'image' && !!part.data && !!part.mimeType))
 const contentOf = (result) => (isContent(result) ? result.content : [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result ?? null) }])
 
-export async function createBridge() {
+// `name` is the MCP server's, so the program sees the tools under it, as Claude
+// Code's mcp__pico__<tool>
+export async function createBridge({ name = 'pico' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'pico-bridge-'))
   await chmod(dir, 0o700)
   const path = join(dir, 'bridge.sock')
@@ -118,7 +116,7 @@ export async function createBridge() {
   return {
     // the stdio MCP server the program is started with
     server() {
-      return { name: BRIDGE_SERVER, command: process.execPath, args: [SHIM], env: { PICO_BRIDGE_SOCKET: path, PICO_BRIDGE_TOKEN: token } }
+      return { name, command: process.execPath, args: [SHIM], env: { PICO_BRIDGE_NAME: name, PICO_BRIDGE_SOCKET: path, PICO_BRIDGE_TOKEN: token } }
     },
     // the tools a turn offers; `onClaim` ties an incoming call to the
     // tool call the program announced for it

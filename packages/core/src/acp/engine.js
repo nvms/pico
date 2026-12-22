@@ -79,8 +79,9 @@ const readText = (path) => {
 // `label` the agent as the person knows it, `connect(handlers)` opens a
 // connection to it, `systemPrompt(host)` is what pico adds to the agent's
 // own instructions, `program()` is the path of the program it runs, `covered` the pico tools the agent has its own of, and
-// `offer(tool)` how a pico tool is described to it
-export function createAcpEngine({ provider, label, connect, systemPrompt, program = () => null, covered: ownTools = COVERED_TOOLS, offer = (tool) => tool, idleMs = IDLE_MS, bridge = createBridge }) {
+// `offer(tool)` how a pico tool is described to it. `hostName` is what the agent knows its host and
+// the host's tools by, and `seed(history, label)` hands it a conversation it does not hold
+export function createAcpEngine({ provider, label, connect, systemPrompt, program = () => null, covered: ownTools = COVERED_TOOLS, offer = (tool) => tool, idleMs = IDLE_MS, bridge = createBridge, hostName = 'pico', seed: seedOf = seedText }) {
   const signInRequired = `${label} is not signed in on this machine`
   const local = (name) => (String(name).startsWith(`${provider}/`) ? name.slice(provider.length + 1) : name)
   // per pico session: its connection, bridge, agent session, and which
@@ -98,7 +99,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
   // a connection with an agent session in it: the saved one resumed, or
   // forked for a forked pico session, where the agent can; else a new one
   async function start(entry, { host, resume, fork }) {
-    entry.bridge = await bridge()
+    entry.bridge = await bridge({ name: hostName })
     // a connection that was replaced may still speak after the next one
     // opens; only the current one reaches the turn
     entry.gated = !!host.canUseTool
@@ -113,7 +114,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       onRequest: async (method, params) => {
         if (entry.conn === conn && entry.onRequest) return entry.onRequest(method, params)
         if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } }
-        throw Object.assign(new Error(`pico does not handle ${method}`), { code: -32601 })
+        throw Object.assign(new Error(`${hostName} does not handle ${method}`), { code: -32601 })
       },
       onExit: (exit) => {
         if (entry.conn !== conn) return
@@ -123,7 +124,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       },
     })
     entry.conn = conn
-    const hello = await initialize(conn)
+    const hello = await initialize(conn, hostName)
     const can = hello?.agentCapabilities?.sessionCapabilities ?? {}
     const params = { cwd: host.cwd, mcpServers: [acpServer(entry.bridge.server())], _meta: { pico: { systemPrompt: systemPrompt(host) } } }
     const refused = (error) => { throw isSignInRequired(error) ? new Error(signInRequired) : error }
@@ -177,7 +178,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
         if (!resumed) {
           const turn = splitTurn(history)
           input = turn.input
-          seed = turn.prior.length ? seedText(turn.prior, label) : null
+          seed = turn.prior.length ? seedOf(turn.prior, label) : null
         }
       } catch (error) {
         stop(entry)
@@ -398,7 +399,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
     // only what it means to ask them
     const askTool = tools.find((tool) => tool.name === 'ask_user')
     entry.onRequest = async (method, params) => {
-      if (method !== 'session/request_permission') throw Object.assign(new Error(`pico does not handle ${method}`), { code: -32601 })
+      if (method !== 'session/request_permission') throw Object.assign(new Error(`${hostName} does not handle ${method}`), { code: -32601 })
       const options = params.options ?? []
       if (picoMeta(params).question) {
         if (!askTool || interrupted) return { outcome: { outcome: 'cancelled' } }
@@ -525,14 +526,14 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       },
       onRequest: async (method) => {
         if (method === 'session/request_permission') return { outcome: { outcome: 'cancelled' } }
-        throw Object.assign(new Error(`pico does not handle ${method}`), { code: -32601 })
+        throw Object.assign(new Error(`${hostName} does not handle ${method}`), { code: -32601 })
       },
       onExit: (e) => { exit = e },
     })
     const onAbort = () => conn.close()
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      await initialize(conn)
+      await initialize(conn, hostName)
       const session = await conn.request('session/new', { cwd, mcpServers: [], _meta: { pico: { ephemeral: true, ...(system ? { systemPrompt: system } : {}) } } })
         .catch((error) => { throw isSignInRequired(error) ? new Error(signInRequired) : error })
       sessionId = session.sessionId

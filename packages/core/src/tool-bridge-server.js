@@ -14,7 +14,7 @@ socket.write(`${JSON.stringify({ token: process.env.PICO_BRIDGE_TOKEN })}\n`)
 const waiting = new Map()
 let seq = 0
 let buffer = ''
-const server = new Server({ name: 'pico', version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } })
+const server = new Server({ name: process.env.PICO_BRIDGE_NAME, version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } })
 
 socket.on('data', (chunk) => {
   buffer += chunk

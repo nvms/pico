@@ -99,10 +99,10 @@ export function serveAgent(createAgent, { input = process.stdin, output = proces
 
 // the handshake every connection starts with. The agent uses its own tools
 // for files and commands, so pico offers it neither
-export function initialize(conn) {
+export function initialize(conn, hostName = 'pico') {
   return conn.request('initialize', {
     protocolVersion: 1,
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    clientInfo: { name: 'pico', title: 'pico', version: '1' },
+    clientInfo: { name: hostName, title: hostName, version: '1' },
   })
 }

@@ -5,6 +5,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createBridge } from '../src/tool-bridge.js'
 
 test('a program calls host tools over MCP: text, data and pictures arrive as what they are', async (t) => {
+  const named = await createBridge({ name: 'other' })
+  assert.equal(named.server().name, 'other')
+  await named.close()
   const bridge = await createBridge()
   const picture = { type: 'image', mimeType: 'image/png', data: 'aGk=' }
   const tool = (name, execute) => ({ name, description: name, schema: {}, execute })
