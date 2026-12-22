@@ -12,6 +12,12 @@ const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.
 const update = (sessionId, u) => write({ method: 'session/update', params: { sessionId, update: u } })
 const waiting = new Map()
 let seq = 100
+let level = 'high'
+// as agy does, a model's id may end in the level to use it at
+const options = () => [
+  { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-3.8-flash', options: [{ value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] },
+  { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: level, options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })) },
+]
 
 createInterface({ input: process.stdin }).on('line', async (line) => {
   const message = JSON.parse(line)
@@ -24,7 +30,13 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     const dir = join(process.env.GEMINI_HOME, 'antigravity-cli', 'conversations')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, `${sessionId}.db`), '')
-    return reply({ sessionId, configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'gemini-3.8-flash', options: [{ value: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }] }] })
+    return reply({ sessionId, configOptions: options() })
+  }
+  if (message.method === 'session/set_config_option') {
+    const { configId, value } = message.params
+    if (configId === 'thought_level') level = value
+    else level = /-(low|medium|high)$/.exec(value)?.[1] ?? level
+    return reply({ configOptions: options() })
   }
   if (message.method === 'session/prompt') {
     const { sessionId } = message.params

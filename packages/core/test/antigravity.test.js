@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { agyEnv } from '../src/antigravity/process.js'
-import { accountIn, agyModel, antigravityModels, antigravityStatus, parseModelList } from '../src/antigravity/models.js'
+import { accountIn, agyModel, antigravityModels, antigravityStatus, byModel, parseModelList, splitLevel } from '../src/antigravity/models.js'
 import { connectAntigravity, mcpTool, picoTool } from '../src/antigravity/adapter.js'
 import { initialize } from '../src/acp/connect.js'
 
@@ -20,6 +20,35 @@ test('models are named by provider and reach agy by id', () => {
   assert.deepEqual([model.name, model.label, model.provider, model.effort], ['antigravity/gemini-4-argon', 'Gemini 4 Argon (Antigravity)', 'antigravity', true])
   assert.equal(agyModel('antigravity/gemini-4-argon'), 'gemini-4-argon')
   assert.deepEqual(parseModelList('Fetching available models...\n  gemini-3.8-flash   Gemini 3.8 Flash\n- gemini-4-argon (Gemini 4 Argon)\n'), [{ id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-4-argon', label: 'Gemini 4 Argon' }])
+})
+
+test('a model agy lists once per thinking level is one model with those levels', () => {
+  const listed = parseModelList('gemini-4-carbon-medium\tGemini Carbon (Medium)\ngemini-4-carbon-high\tGemini Carbon (High)\ngemini-4-carbon-low\tGemini Carbon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n')
+  const models = byModel(listed)
+  assert.deepEqual(models, [{ id: 'gemini-4-carbon', label: 'Gemini Carbon', efforts: ['low', 'medium', 'high'] }, { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', efforts: [] }])
+  assert.deepEqual(antigravityModels(models).map((m) => m.effort), [true, false])
+  assert.deepEqual(splitLevel('gemini-4-neon-xhigh'), { id: 'gemini-4-neon', level: 'xhigh' })
+  assert.deepEqual(splitLevel('gemini-4-neon'), { id: 'gemini-4-neon', level: null })
+})
+
+test('auto is the level agy opened the session on, or the one in the model\'s name', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pico-agy-level-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = process.env.PICO_HOME
+  process.env.PICO_HOME = join(dir, 'pico')
+  t.after(() => { if (home === undefined) delete process.env.PICO_HOME; else process.env.PICO_HOME = home })
+  const conn = connectAntigravity({ command: FAKE, cwd: dir, env: { FAKE_AGY_LOG: join(dir, 'log'), GEMINI_HOME: join(dir, 'gemini') } })
+  t.after(() => conn.close())
+  await initialize(conn)
+  const { sessionId, configOptions } = await conn.request('session/new', { cwd: dir, mcpServers: [] })
+  const level = ({ configOptions: options }) => options.find((o) => o.id === 'thought_level').currentValue
+  const set = async (configId, value) => level(await conn.request('session/set_config_option', { sessionId, configId, value }))
+  assert.deepEqual(configOptions.find((o) => o.id === 'thought_level').options.map((o) => o.value), ['auto', 'low', 'medium', 'high'])
+  assert.equal(await set('thought_level', 'low'), 'low')
+  assert.equal(await set('thought_level', 'auto'), 'high')
+  assert.equal(await set('model', 'gemini-3.8-flash-low'), 'low')
+  assert.equal(await set('thought_level', 'medium'), 'medium')
+  assert.equal(await set('thought_level', 'auto'), 'low')
 })
 
 test('the account agy signed in as is read from its log, and is unknown when the log does not say', async (t) => {

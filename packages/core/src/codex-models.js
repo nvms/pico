@@ -18,6 +18,8 @@ export function mapCodexModels(entries) {
     desc: `${m.description || m.label || m.slug} · via ChatGPT plan`,
     price: null,
     effort: true,
+    // the levels @prsm/ai asks the backend for
+    efforts: ['low', 'medium', 'high'],
     speed: (m.service_tiers || []).some(tier => ['priority', 'fast'].includes(tier.id)) || (m.additional_speed_tiers || []).includes('fast'),
     context: m.context_window || null,
   }))

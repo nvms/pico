@@ -14,13 +14,15 @@
 // - agy reading the descriptions it keeps of the client's tools is not shown
 // - the models a session offers are kept as the catalog (models.js)
 // - the model a session is on, as agy names it, is reported with each prompt
+// - agy opens every session on its own thinking level, a resumed one too, and has
+//   no way to ask for that level again, so the adapter offers it as `auto`
 // - a session opened for one question is removed from agy's history
 
 import { join, sep } from 'node:path'
 import { spawnAgent } from '../acp/connect.js'
-import { modelOption, modelsOffered, shortPath } from '../acp/translate.js'
+import { modelOption, modelsOffered, shortPath, thoughtOption, thoughtValue } from '../acp/translate.js'
 import { agyArgs, agyEnv } from './process.js'
-import { agyCommand, writeCatalog } from './models.js'
+import { agyCommand, splitLevel, writeCatalog } from './models.js'
 import { agyDataDir, forgetConversation } from './conversations.js'
 
 const pick = (input, keys) => {
@@ -125,7 +127,10 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
   const normalizeUpdate = (params) => {
     if (params.update?.sessionUpdate === 'config_option_update') {
       const before = known(params.sessionId).model
+      const session = sessions.get(params.sessionId)
+      if (session && params.update.configOptions) session.options = params.update.configOptions
       noteModel(params.sessionId, params.update.configOptions)
+      params = { ...params, update: withAuto(params.update) }
       if (known(params.sessionId).model !== before) reportModel(params.sessionId)
     }
     const update = withOutput(params.update ?? {})
@@ -197,20 +202,44 @@ export function connectAntigravity({ cwd, env = {}, onNotification = () => {}, o
     return { ...params, _meta: { ...meta, ...(pico.systemPrompt ? { antigravity: { ...meta.antigravity, systemPrompt: { append: pico.systemPrompt } } } : {}) } }
   }
 
+  // what `auto` stands for on a session: the level its model was asked for with, or
+  // else the one agy opened it on, or the nearest the model has
+  const ownLevel = ({ asked, opened, options }) => thoughtValue(options, splitLevel(asked ?? '').level ?? opened)
+
+  async function setOption(params) {
+    const session = sessions.get(params.sessionId)
+    if (session && params.value === 'auto' && params.configId === thoughtOption(session.options)?.id) {
+      const value = ownLevel(session)
+      return value === null ? { configOptions: session.options } : conn.request('session/set_config_option', { ...params, value })
+    }
+    const result = await conn.request('session/set_config_option', params)
+    if (session && params.configId === 'model') session.asked = params.value
+    return result
+  }
+
+  const withAuto = (result) => {
+    const option = thoughtOption(result?.configOptions ?? [])
+    if (!option) return result
+    return { ...result, configOptions: result.configOptions.map((o) => (o === option ? { ...o, options: [{ value: 'auto', name: 'Auto' }, ...o.options] } : o)) }
+  }
+
   async function request(method, params = {}) {
     const opens = ['session/new', 'session/resume', 'session/load', 'session/fork'].includes(method)
     if (method === 'session/prompt') reportModel(params.sessionId)
-    const result = method === 'session/prompt' ? await prompt(params) : await conn.request(method, opens ? outgoing(params) : params)
+    const result = method === 'session/prompt' ? await prompt(params) : method === 'session/set_config_option' ? await setOption(params) : await conn.request(method, opens ? outgoing(params) : params)
     if (opens) {
       const sessionId = result?.sessionId ?? params.sessionId
-      sessions.set(sessionId, { servers: (params.mcpServers ?? []).map((s) => s.name), cwd: params.cwd ?? cwd, ephemeral: !!params._meta?.pico?.ephemeral })
+      sessions.set(sessionId, { servers: (params.mcpServers ?? []).map((s) => s.name), cwd: params.cwd ?? cwd, ephemeral: !!params._meta?.pico?.ephemeral, options: result?.configOptions ?? [], opened: thoughtOption(result?.configOptions ?? [])?.currentValue ?? null })
       const models = modelsOffered(result?.configOptions)
       if (models.length) writeCatalog(models)
       noteModel(sessionId, result?.configOptions)
     }
-    if (method === 'session/set_config_option') noteModel(params.sessionId, result?.configOptions)
+    if (method === 'session/set_config_option') {
+      if (result?.configOptions && sessions.has(params.sessionId)) sessions.get(params.sessionId).options = result.configOptions
+      noteModel(params.sessionId, result?.configOptions)
+    }
     if (method === 'session/close' && known(params.sessionId).ephemeral) forgetConversation(params.sessionId, { dir: agyDataDir({ ...process.env, ...env }) })
-    return result
+    return withAuto(result)
   }
 
   return {

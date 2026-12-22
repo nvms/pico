@@ -151,7 +151,7 @@ export function modelsOffered(configOptions) {
 
 // the thinking level to ask for, given pico's effort: the level of that
 // name, or the nearest the model has
-const LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+export const LADDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 export function thoughtValue(configOptions, effort) {
   const option = thoughtOption(configOptions)
   if (!option || !effort) return null

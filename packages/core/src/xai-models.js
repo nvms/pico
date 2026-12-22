@@ -12,6 +12,7 @@ export function mapXAIModels(entries) {
     desc: m.description || m.display_name || m.id,
     price: null,
     effort: false,
+    efforts: [],
     context: m.context_window || m.max_context_window || null,
   }))
 }

@@ -23,7 +23,7 @@ Antigravity is one of the agents pico reaches over ACP (`../acp/README.md`). `ag
 
 **Sessions.** As with any ACP agent: a turn whose history agy has seen sends only the new messages, any other history starts a fresh agy session from a transcript, and a restart resumes the saved session with `session/resume`. agy cannot fork a session, so a forked pico session starts its own from a transcript.
 
-**Models.** The catalog is the model list agy reports when a session opens, kept in pico's home, with `agy models` filling in before any session has. The model and thinking level are session options.
+**Models.** The catalog is the model list agy reports when a session opens, kept in pico's home, with `agy models` filling in before any session has. `agy models` lists a model once per thinking level (`gemini-4-carbon-low`); the catalog has it once, with its levels as `efforts`. The model and thinking level are session options, and `auto` is the level agy opens a session on. A model name with a level on it still works, and that level is then its `auto`.
 
 ## Rules
 

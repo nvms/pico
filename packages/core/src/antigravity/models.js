@@ -7,6 +7,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { LADDER } from '../acp/translate.js'
 import { picoHome } from '../paths.js'
 import { agyEnv } from './process.js'
 
@@ -45,23 +46,44 @@ export function writeCatalog(models) {
   renameSync(`${catalogFile()}.new`, catalogFile())
 }
 
+// agy also takes a model's id with a thinking level on its end, `gemini-4-carbon-low`
+export function splitLevel(id) {
+  const level = LADDER.find((l) => String(id).endsWith(`-${l}`)) ?? null
+  return { id: level ? id.slice(0, -level.length - 1) : id, level }
+}
+
 // the models `agy models` lists: one per line, its id first
 export function parseModelList(stdout) {
   const models = []
   for (const line of String(stdout).split('\n')) {
-    const match = line.trim().replace(/^[-*•]\s*/, '').match(/^([a-z][a-z0-9]*(?:[-._][a-z0-9]+)+)\b\s*[-:(]?\s*(.*?)\)?\s*$/i)
-    if (match) models.push({ id: match[1], label: match[2] || match[1] })
+    const match = line.trim().replace(/^[-*•]\s*/, '').match(/^([a-z][a-z0-9]*(?:[-._][a-z0-9]+)+)\b\s*[-:]?\s*(.*)$/i)
+    if (match) models.push({ id: match[1], label: match[2].trim().replace(/^\((.*)\)$/, '$1') || match[1] })
   }
   return models
 }
 
+// `agy models` lists a model once for each thinking level it has, the level on the id and in
+// brackets on the label. Each model once, with its levels from least to most
+export function byModel(listed) {
+  const models = new Map()
+  for (const { id, label } of listed) {
+    const split = splitLevel(id)
+    const named = split.level && new RegExp(`\\s*\\(${split.level}\\)$`, 'i').exec(label)
+    const key = named ? split.id : id
+    if (!models.has(key)) models.set(key, { id: key, label: named ? label.slice(0, named.index) : label, efforts: [] })
+    if (named) models.get(key).efforts.push(split.level)
+  }
+  return [...models.values()].map((m) => ({ ...m, efforts: LADDER.filter((l) => m.efforts.includes(l)) }))
+}
+
 export function antigravityModels(catalog = readCatalog(), { available = true } = {}) {
-  return catalog.map(({ id, label }) => ({
+  return catalog.map(({ id, label, efforts = null }) => ({
     name: `${ANTIGRAVITY_PROVIDER}/${id}`,
     label: `${label} (Antigravity)`,
     provider: ANTIGRAVITY_PROVIDER,
     context: CONTEXT,
-    effort: true,
+    effort: efforts ? efforts.length > 0 : true,
+    efforts,
     vision: true,
     speed: false,
     available,
@@ -87,10 +109,10 @@ export async function antigravityStatus({ command = agyCommand() } = {}) {
   const log = join(dir, 'agy.log')
   try {
     const { stdout } = await exec(command, ['--log-file', log, 'models'], { env: agyEnv(), timeout: 30000, cwd: homedir() })
-    const listed = parseModelList(stdout)
+    const listed = byModel(parseModelList(stdout))
     const known = readCatalog()
-    // the session's own list names models best; the command's adds any it lacks
-    const models = [...known, ...listed.filter((m) => !known.some((k) => k.id === m.id))]
+    // the session's own list names models best; the command's adds their levels, and any it lacks
+    const models = [...known.map((k) => ({ ...k, efforts: listed.find((m) => m.id === k.id)?.efforts ?? null })), ...listed.filter((m) => !known.some((k) => k.id === m.id))]
     let identity = null
     try { identity = accountIn(readFileSync(log, 'utf8')) } catch {}
     return { installed: true, connected: true, identity, models }
