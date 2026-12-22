@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { agyEnv } from '../src/antigravity/process.js'
-import { agyModel, antigravityModels, parseModelList } from '../src/antigravity/models.js'
+import { accountIn, agyModel, antigravityModels, antigravityStatus, parseModelList } from '../src/antigravity/models.js'
 import { connectAntigravity, mcpTool, picoTool } from '../src/antigravity/adapter.js'
 import { initialize } from '../src/acp/connect.js'
 
@@ -20,6 +20,21 @@ test('models are named by provider and reach agy by id', () => {
   assert.deepEqual([model.name, model.label, model.provider, model.effort], ['antigravity/gemini-4-argon', 'Gemini 4 Argon (Antigravity)', 'antigravity', true])
   assert.equal(agyModel('antigravity/gemini-4-argon'), 'gemini-4-argon')
   assert.deepEqual(parseModelList('Fetching available models...\n  gemini-3.8-flash   Gemini 3.8 Flash\n- gemini-4-argon (Gemini 4 Argon)\n'), [{ id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }, { id: 'gemini-4-argon', label: 'Gemini 4 Argon' }])
+})
+
+test('the account agy signed in as is read from its log, and is unknown when the log does not say', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pico-agy-status-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const agy = (name, logged) => {
+    const command = join(dir, name)
+    writeFileSync(command, `#!/bin/sh\n[ "$1" = --log-file ] && [ "$3" = models ] || exit 2\necho '${logged}' > "$2"\necho gemini-x\n`, { mode: 0o755 })
+    return antigravityStatus({ command })
+  }
+  const known = await agy('agy', 'I1 server_oauth.go:408] OAuth: authenticated successfully as someone@example.com')
+  assert.deepEqual([known.connected, known.identity], [true, 'someone@example.com'])
+  const unknown = await agy('agy-2', 'I1 server_oauth.go:408] all good')
+  assert.deepEqual([unknown.connected, unknown.identity], [true, null])
+  assert.equal(accountIn('applyAuthResult: email=someone@example.com, authMethod=consumer'), 'someone@example.com')
 })
 
 test('agy\'s tool calls are labelled with the pico tools they amount to', () => {

@@ -3,8 +3,8 @@
 // Google sign-in it keeps, never through an API key.
 
 import { execFile } from 'node:child_process'
-import { accessSync, constants, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { picoHome } from '../paths.js'
@@ -74,18 +74,29 @@ export function agyModel(name) {
   return String(name).startsWith(`${ANTIGRAVITY_PROVIDER}/`) ? name.slice(ANTIGRAVITY_PROVIDER.length + 1) : name
 }
 
-// whether `agy` is installed and signed in to a Google account. It reads
-// only what `agy models` prints: agy's login stays agy's
+// The account agy signed in as, which no command of its prints but its log tells
+export function accountIn(log) {
+  return /\bauthenticated successfully as (\S+@\S+)/.exec(log)?.[1] ?? /\bapplyAuthResult: email=([^\s,]+@[^\s,]+)/.exec(log)?.[1] ?? null
+}
+
+// whether `agy` is installed and signed in to a Google account, and which. It reads
+// only what `agy models` prints and logs: agy's login stays agy's
 export async function antigravityStatus({ command = agyCommand() } = {}) {
   if (!command) return { installed: false, connected: false, models: [] }
+  const dir = mkdtempSync(join(tmpdir(), 'pico-agy-status-'))
+  const log = join(dir, 'agy.log')
   try {
-    const { stdout } = await exec(command, ['models'], { env: agyEnv(), timeout: 30000, cwd: homedir() })
+    const { stdout } = await exec(command, ['--log-file', log, 'models'], { env: agyEnv(), timeout: 30000, cwd: homedir() })
     const listed = parseModelList(stdout)
     const known = readCatalog()
     // the session's own list names models best; the command's adds any it lacks
     const models = [...known, ...listed.filter((m) => !known.some((k) => k.id === m.id))]
-    return { installed: true, connected: true, models }
+    let identity = null
+    try { identity = accountIn(readFileSync(log, 'utf8')) } catch {}
+    return { installed: true, connected: true, identity, models }
   } catch (error) {
     return { installed: error.code !== 'ENOENT', connected: false, models: [], ...(/sign in/i.test(`${error.stdout}${error.stderr}`) ? {} : { error: String(error.stderr || error.message).trim().split('\n').at(-1) }) }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }

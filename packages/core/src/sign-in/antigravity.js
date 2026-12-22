@@ -28,7 +28,7 @@ function signInError(error) {
 
 export const status = async () => {
   const s = await antigravityStatus()
-  return { installed: s.installed, signedIn: s.connected, identity: null, ...(s.error ? { error: s.error } : {}) }
+  return { installed: s.installed, signedIn: s.connected, identity: s.identity ?? null, ...(s.error ? { error: s.error } : {}) }
 }
 
 // begins a sign-in. `page` is Google's page to open; `done` settles when
