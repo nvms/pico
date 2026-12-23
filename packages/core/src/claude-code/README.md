@@ -26,6 +26,8 @@ Claude Code is one of the agents pico reaches over ACP (`../acp/README.md`). The
 
 **Tools.** Claude's tool calls carry the pico tool each amounts to (`Bash` as `bash`, `Edit` as `edit`), and an edit's update carries the whole file before and after, so the transcript shows the diff and rewind can undo it. pico tools Claude Code has its own version of are not offered over the bridge; pico's subagent tool is offered only for other providers' models.
 
+**Messages while it works.** Once a step's tool calls are done, Claude Code waits (a `PostToolBatch` hook answered over the control protocol) while the adapter asks its client `_pico/between_steps`, so a message sent then is in Claude's next step. Claude Code repeats each message as it reads it (`--replay-user-messages`); a turn ends only when all of them have been read, and one it reads after its answer is answered in the same turn.
+
 **Sign-in.** Claude Code runs on its own claude.ai login, or on a long-lived token from `claude setup-token` (`../sign-in/claude-code.js`), which pico keeps in its home or a host passes as `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ## Rules

@@ -15,6 +15,8 @@ import { claudeToken } from './token.js'
 // silently; a Claude Code session in pico always runs on the subscription
 const API_AUTH_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
 
+const BETWEEN_STEPS = 'between-steps'
+
 export function claudeEnv(env = process.env) {
   const out = { ...env }
   for (const key of API_AUTH_VARIABLES) delete out[key]
@@ -52,6 +54,8 @@ export function claudeArgs({ asking = false, standalone = null, model, effort, r
     // a subagent's text and thinking, not only its tool calls, so pico can
     // show what it is doing
     '--forward-subagent-text',
+    // each message sent comes back as Claude reads it, under the id it was sent with
+    '--replay-user-messages',
   ]
   if (oneShot) args.push('--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', '')
   else if (standalone) {
@@ -93,8 +97,10 @@ function writeArgFiles({ mcpConfig, systemPrompt, appendSystemPrompt }) {
 
 // `canUseTool({ tool_name, input, tool_use_id })` answers Claude Code's
 // permission requests with { behavior: 'allow' } or { behavior: 'deny', message };
-// without it permissions are skipped
-export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, mcpConfig, systemPrompt, appendSystemPrompt, canUseTool, ...options }) {
+// without it permissions are skipped. `betweenSteps()` is asked once a step's tool
+// calls are all done, and Claude waits for it before its next: what is sent
+// meanwhile is part of that step
+export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, mcpConfig, systemPrompt, appendSystemPrompt, canUseTool, betweenSteps, ...options }) {
   // background tasks keep running after a turn ends, where pico cannot see
   // them and the idle stop would kill them; in the foreground, subagents
   // still run in parallel, and the turn waits for them
@@ -126,6 +132,13 @@ export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, m
     if (message.type === 'control_request') {
       const request = message.request ?? {}
       const answer = (response) => write({ type: 'control_response', response })
+      if (request.subtype === 'hook_callback' && request.callback_id === BETWEEN_STEPS) {
+        const go = () => answer({ subtype: 'success', request_id: message.request_id, response: {} })
+        // a subagent's steps are its own
+        if (request.input?.agent_id) go()
+        else Promise.resolve().then(betweenSteps).then(go, go)
+        return
+      }
       if (request.subtype !== 'can_use_tool') {
         answer({ subtype: 'error', request_id: message.request_id, error: `pico does not handle ${request.subtype}` })
         return
@@ -175,14 +188,15 @@ export function spawnClaude({ command = 'claude', cwd, env, onMessage, onExit, m
     })
   }
 
-  const initialized = request('initialize').catch(() => null)
+  const hooks = betweenSteps ? { hooks: { PostToolBatch: [{ hookCallbackIds: [BETWEEN_STEPS] }] } } : {}
+  const initialized = request('initialize', hooks).catch(() => null)
 
   return {
     // what Claude Code says of itself as it starts, its models among it; null when it stopped first
     initialized,
     get alive() { return !exited },
     get stderr() { return stderr.trim() },
-    send: (content) => write({ type: 'user', message: { role: 'user', content } }),
+    send: (content, id = randomUUID()) => write({ type: 'user', uuid: id, message: { role: 'user', content } }),
     interrupt: () => request('interrupt'),
     close() {
       if (exited) return

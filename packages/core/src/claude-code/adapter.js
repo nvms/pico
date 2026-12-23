@@ -17,7 +17,11 @@
 //   after, so a client can show the change and undo it.
 // - A subagent's traffic carries the id of the call that started it.
 // - A prompt sent while one runs is folded into the running turn, as
-//   Claude Code takes a message sent mid-turn; both answer when it ends.
+//   Claude Code takes a message sent mid-turn; both answer when it ends. One
+//   Claude has not read when it finishes is answered next, and the turn goes
+//   on until then.
+// - Between steps, once a step's tool calls are done, the client is asked
+//   `_pico/between_steps`; a prompt it sends before answering is in the next step.
 // - `_meta.pico.ephemeral` opens a bare session: no tools, nothing saved.
 // - With `askPermissions`, Claude Code runs with its permission checks and
 //   each tool use it would ask about becomes a session/request_permission
@@ -111,6 +115,13 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
     return { behavior: 'deny', message: reply?._meta?.pico?.message || 'The host did not allow this tool use.' }
   }
 
+  // a client that knows nothing of this refuses it, and has nothing to send
+  async function betweenSteps(entry) {
+    if (!entry.turn || entry.turn.cancelled) return
+    await client.request('_pico/between_steps', { sessionId: entry.id }).catch(() => {})
+    await entry.turn?.begun
+  }
+
   // the process for a session, started as its options say
   function processFor(entry) {
     if (entry.proc?.alive) return entry.proc
@@ -126,7 +137,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       oneShot: entry.ephemeral,
       disallowedTools,
       standalone,
-      ...(entry.ephemeral ? {} : { mcpConfig: mcpConfig(entry.servers) }),
+      ...(entry.ephemeral ? {} : { mcpConfig: mcpConfig(entry.servers), betweenSteps: () => betweenSteps(entry) }),
       ...(askPermissions && !entry.ephemeral ? { canUseTool: (request) => askPermission(entry, request) } : {}),
       // a one-shot question is answered from its own instructions alone, not as a coding agent in a
       // project, and a standalone session has only its host's
@@ -173,8 +184,8 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
 
   // sends a prompt to the session's process; from then on the session exists on Claude Code's
   // side, under its own id
-  function deliver(entry, content) {
-    if (!entry.proc?.send(content)) return false
+  function deliver(entry, content, id) {
+    if (!entry.proc?.send(content, id)) return false
     entry.resume = entry.id
     entry.fork = false
     return true
@@ -227,6 +238,7 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       }
       if (!parent && message.message?.id && !turn.raws.has(message.message.id)) countUsage(entry, message.message.id, message.message.usage)
     } else if (message.type === 'user') {
+      turn.unread.delete(message.uuid)
       const blocks = (Array.isArray(message.message?.content) ? message.message.content : []).filter((block) => block.type === 'tool_result')
       for (const block of blocks) {
         const use = turn.uses.get(block.tool_use_id)
@@ -255,10 +267,19 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
         send(entry, update)
       }
     } else if (message.type === 'result') {
+      const failure = message.is_error && !turn.cancelled ? new RpcError(message.result || message.errors?.join('; ') || message.subtype || 'Claude Code failed') : null
+      const unread = turn.unread.size > 0
+      if (unread && !failure && !turn.cancelled) {
+        // Claude goes on to what it has not read; its next answer is a paragraph of its own
+        send(entry, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n\n' } })
+        return
+      }
       entry.turn = null
       const reply = answer(turn)
-      const failure = message.is_error && !turn.cancelled ? new RpcError(message.result || message.errors?.join('; ') || message.subtype || 'Claude Code failed') : null
       for (const waiter of turn.waiters) failure ? waiter.reject(failure) : waiter.resolve(reply)
+      // Claude would answer what it has not read with nobody listening, and its session lacks what
+      // the client holds, so both end here
+      if (unread) { stop(entry); exit(failure) }
     }
   }
 
@@ -320,10 +341,15 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
         if (entry.turn) {
           const running = entry.turn
           running.waiters.push({ resolve, reject })
-          running.begun.then(() => { if (entry.turn === running) deliver(entry, content) })
+          running.begun.then(() => {
+            if (entry.turn !== running) return
+            const id = randomUUID()
+            // one that comes as the turn is being stopped is not sent, and stays unread
+            if (running.cancelled || deliver(entry, content, id)) running.unread.add(id)
+          })
           return
         }
-        const turn = { waiters: [{ resolve, reject }], uses: new Map(), raws: new Map(), usage: emptyUsage(), streaming: null, model: null, cancelled: false }
+        const turn = { waiters: [{ resolve, reject }], uses: new Map(), raws: new Map(), usage: emptyUsage(), streaming: null, model: null, cancelled: false, unread: new Set() }
         entry.turn = turn
         const end = (settle) => {
           entry.turn = null

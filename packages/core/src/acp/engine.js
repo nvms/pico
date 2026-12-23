@@ -399,6 +399,8 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
     // only what it means to ask them
     const askTool = tools.find((tool) => tool.name === 'ask_user')
     entry.onRequest = async (method, params) => {
+      // an agent that can wait between its steps takes in what came while it worked
+      if (method === '_pico/between_steps') { deliverNotes(); await delivery; return {} }
       if (method !== 'session/request_permission') throw Object.assign(new Error(`${hostName} does not handle ${method}`), { code: -32601 })
       const options = params.options ?? []
       if (picoMeta(params).question) {

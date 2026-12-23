@@ -145,10 +145,11 @@ function fakeClaude(replies) {
     spawned.push(proc)
     queueMicrotask(() => options.onMessage({ type: 'system', subtype: 'init', session_id: SESSION }))
     Object.assign(proc, {
-      send(content) {
+      send(content, id) {
         proc.sent.push(content)
         const reply = replies.shift() ?? []
         setTimeout(() => {
+          options.onMessage({ type: 'user', uuid: id, isReplay: true, message: { role: 'user', content } })
           for (const message of reply) options.onMessage(message)
           if (!reply.goesOn) options.onMessage({ type: 'result', subtype: 'success', is_error: false, session_id: SESSION })
         }, 1)
@@ -412,6 +413,88 @@ test('Claude goes on calling tools after a note that arrives mid-turn', async (t
   const notes = [{ role: 'user', content: 'also this' }]
   const { result } = await turn(engine, [{ role: 'user', content: 'go' }], { beforeRequest: async () => notes.splice(0) })
   assert.deepEqual(result.messages.map((m) => [m.role, m.content]), [['assistant', ''], ['tool', 'a1 done'], ['user', 'also this'], ['assistant', ''], ['tool', 'a2 done']])
+})
+
+// a Claude that runs one command, played by hand: `sent` holds what it was sent, with the ids
+function handClaude() {
+  const procs = []
+  const spawn = (options) => {
+    const proc = { options, sent: [], alive: true, send(content, id) { proc.sent.push({ content, id }); return true }, interrupt: async () => { proc.interrupted = true }, close() { proc.alive = false } }
+    procs.push(proc)
+    return proc
+  }
+  const until = async (ready) => { while (!ready()) await new Promise((resolve) => setTimeout(resolve, 1)) }
+  const say = (message) => procs.at(-1).options.onMessage(message)
+  return {
+    spawn,
+    procs,
+    until,
+    say,
+    read: ({ content, id }) => say({ type: 'user', uuid: id, isReplay: true, message: { role: 'user', content } }),
+    result: (more = {}) => say({ type: 'result', subtype: 'success', is_error: false, ...more }),
+    command() {
+      say({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'a1', name: 'Bash', input: { command: 'ls' } }] } })
+      say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a1', content: 'done' }] } })
+    },
+  }
+}
+
+const handTurn = async (t) => {
+  const claude = handClaude()
+  const engine = createClaudeCodeEngine({ spawn: claude.spawn, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const controller = new AbortController()
+  const notes = [{ role: 'user', content: 'and the other one' }]
+  let over = false
+  const done = turn(engine, [{ role: 'user', content: 'go' }], { signal: controller.signal, beforeRequest: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); return notes.splice(0) } }).finally(() => { over = true })
+  await claude.until(() => claude.procs[0]?.sent.length)
+  claude.read(claude.procs[0].sent[0])
+  claude.command()
+  return { claude, engine, controller, done, isOver: () => over }
+}
+
+test('Claude waits between its steps until what came meanwhile is sent', async (t) => {
+  const { claude, done } = await handTurn(t)
+  const [proc] = claude.procs
+  assert.equal(proc.sent.length, 1)
+  await proc.options.betweenSteps()
+  assert.deepEqual(proc.sent[1].content, [{ type: 'text', text: 'and the other one' }])
+  claude.read(proc.sent[1])
+  claude.result()
+  await done
+})
+
+test('a turn goes on until Claude has read every message, with its answer to each', async (t) => {
+  const { claude, done, isOver } = await handTurn(t)
+  const [proc] = claude.procs
+  await claude.until(() => proc.sent[1])
+  for (const message of text('m2', 'Done.')) claude.say(message)
+  claude.result()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(isOver(), false)
+  claude.read(proc.sent[1])
+  for (const message of text('m3', 'That one too.')) claude.say(message)
+  claude.result()
+  const { result } = await done
+  assert.equal(result.messages.at(-1).content, 'Done.\n\nThat one too.')
+  assert.equal(proc.alive, true)
+})
+
+test('a turn stopped before Claude read a message starts Claude over, from a history that has it', async (t) => {
+  const { claude, engine, controller, done } = await handTurn(t)
+  const [proc] = claude.procs
+  await claude.until(() => proc.sent[1])
+  controller.abort()
+  claude.result({ is_error: true, subtype: 'error_during_execution' })
+  const { result } = await done
+  assert.equal(result.interrupted, true)
+  assert.equal(proc.alive, false, 'nothing left to answer it unheard')
+  const next = turn(engine, [{ role: 'user', content: 'go' }, ...result.messages, { role: 'user', content: 'go on' }], { host: { sessionId: 'pico-1', cwd: '/p', env: {}, engineState: result.engineState } })
+  await claude.until(() => claude.procs[1]?.sent.length)
+  assert.match(JSON.stringify(claude.procs[1].sent[0].content), /and the other one/)
+  claude.read(claude.procs[1].sent[0])
+  claude.result()
+  await next
 })
 
 test('pico\'s memories reach Claude in place of its own, under the bridge\'s tool names', async (t) => {
