@@ -125,11 +125,13 @@ export async function createMcpTransport(command) {
   return createStdioTransport({ command: spec.command, args: spec.args, env: { ...process.env, ...spec.env } })
 }
 
+const isUnauthorized = (err) => err?.name === 'UnauthorizedError' || err?.constructor?.name === 'UnauthorizedError'
+
 // one server connected on its own, outside any session's runtime, for a
 // host that keeps its own servers: its tools as a runtime gives them (under
 // the server's name), and `close` to end it. `onClose` hears a connection
 // that ends by itself. A server that cannot be reached throws with what it
-// last said
+// last said, `needsSignIn` when it wants the person to sign in
 export async function connectServer(name, command, { onClose = () => {} } = {}) {
   const transport = await createMcpTransport(command)
   transport.onclose = onClose
@@ -139,7 +141,7 @@ export async function connectServer(name, command, { onClose = () => {} } = {}) 
   } catch (err) {
     transport.close().catch(() => {})
     const said = transport.stderr?.split('\n').filter(Boolean).at(-1)
-    throw new Error([String(err.message || err), said].filter(Boolean).join(': ').slice(0, 300))
+    throw Object.assign(new Error([String(err.message || err), said].filter(Boolean).join(': ').slice(0, 300)), { needsSignIn: isUnauthorized(err) })
   }
 }
 
@@ -297,7 +299,7 @@ export async function createMcpRuntime({ root, onChange = () => {}, sessionServe
       // closed, switched off or replaced while it was connecting
       if (servers.get(name) !== server || !server.enabled || (transport && server.transport !== transport)) return
       // the server wants the person to sign in, which they start themselves
-      const signIn = err?.name === 'UnauthorizedError' || err?.constructor?.name === 'UnauthorizedError'
+      const signIn = isUnauthorized(err)
       const said = server.transport?.stderr?.split('\n').at(-1)
       server.status = signIn ? 'signin' : 'error'
       server.error = signIn ? null : [String(err.message || err), said].filter(Boolean).join(': ').slice(0, 300)
