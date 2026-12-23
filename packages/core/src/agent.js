@@ -174,6 +174,7 @@ export async function runTurn({ history, tools, recorder, modelName, effort, spe
       cumulativePrompt = prompt
       estimatedPromptTokens = 0
       estimatedOutputChars = 0
+      if (lastPromptTokens) onStream?.({ type: 'context', tokens: lastPromptTokens })
     }
     onStream?.(event)
   }

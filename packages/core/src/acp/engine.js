@@ -387,7 +387,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
           break
         }
         case 'usage_update':
-          if (update.used) lastPrompt = update.used
+          if (update.used) { lastPrompt = update.used; onStream({ type: 'context', tokens: lastPrompt }) }
           if (picoMeta(update).usage) { usage = picoMeta(update).usage; onStream({ type: 'usage', usage }) }
           break
         case 'config_option_update':

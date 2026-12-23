@@ -192,7 +192,7 @@ test('a turn streams, runs tools, and returns pico history', async (t) => {
   const { result, events, recorder } = await turn(engine, [{ role: 'user', content: 'what is here?' }])
   assert.deepEqual(spawned[0].sent, [[{ type: 'text', text: 'what is here?' }]])
   assert.deepEqual(spawned[0].options.model, 'opus')
-  assert.deepEqual(events.map((e) => e.type).filter((type) => type !== 'usage'), ['content', 'tool_calls_ready', 'tool_executing', 'tool_complete', 'content'])
+  assert.deepEqual(events.map((e) => e.type).filter((type) => type !== 'usage'), ['context', 'content', 'context', 'tool_calls_ready', 'tool_executing', 'tool_complete', 'context', 'content', 'context'])
   assert.deepEqual(result.messages, [
     { role: 'assistant', content: 'Looking.', tool_calls: [{ id: 'tu1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls","description":"List"}' } }] },
     { role: 'tool', tool_call_id: 'tu1', content: 'a.txt' },
