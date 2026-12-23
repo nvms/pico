@@ -210,6 +210,8 @@ export function createClaudeCodeAgent(client, { exit = () => {} } = {}, { comman
       const event = message.event
       if (event.type === 'message_start') { reportModel(entry, event.message?.model); turn.streaming = event.message?.id ?? null; countUsage(entry, turn.streaming, event.message?.usage) }
       else if (event.type === 'message_delta') countUsage(entry, turn.streaming, event.usage)
+      // a summary of the thinking comes all at once as it ends, so when it began is told apart
+      else if (event.type === 'content_block_start' && event.content_block?.type === 'thinking') send(entry, { sessionUpdate: 'session_info_update', _meta: { pico: { thinking: true } } })
       else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta' && event.delta.text) send(entry, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: event.delta.text } })
       else if (event.type === 'content_block_delta' && event.delta?.type === 'thinking_delta' && event.delta.thinking) send(entry, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: event.delta.thinking } })
     } else if (message.type === 'assistant') {

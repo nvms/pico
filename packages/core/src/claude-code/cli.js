@@ -43,7 +43,8 @@ const DISALLOWED = ['AskUserQuestion', 'EnterWorktree', 'ExitWorktree']
 // `standalone` ({ tools }) is a session the host shapes alone: its system prompt is the whole prompt,
 // `tools` are all of Claude Code's own it gets, and nothing of the user's Claude Code comes along
 // (settings, skills, CLAUDE.md files, MCP servers, claude.ai connectors). The prompt is read again on
-// every start, where Claude Code would otherwise repeat the session's first one
+// every start, where Claude Code would otherwise repeat the session's first one. Claude's thinking comes
+// as summaries, which by default are sent empty
 export function claudeArgs({ asking = false, standalone = null, model, effort, resume, fork, sessionId, mcpConfigFile, systemPromptFile, appendSystemPromptFile, oneShot = false, gated = false, disallowedTools = [] }) {
   const args = [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -61,7 +62,7 @@ export function claudeArgs({ asking = false, standalone = null, model, effort, r
   else if (standalone) {
     args.push(
       '--tools', standalone.tools.join(','), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands',
-      '--system-prompt-snapshot', 'off', '--settings', '{"attribution":{"commit":"","pr":""}}',
+      '--system-prompt-snapshot', 'off', '--settings', '{"attribution":{"commit":"","pr":""},"showThinkingSummaries":true}',
     )
   }
   if (asking) args.push('--no-session-persistence', '--strict-mcp-config', '--settings', '{"disableAllHooks":true}')

@@ -365,6 +365,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       if (parent) return
       const reportedModel = picoMeta(update).model
       if (reportedModel && reportedModel !== answering) { answering = reportedModel; onStream({ type: 'model', model: answering }) }
+      if (picoMeta(update).thinking) onStream({ type: 'thinking_started' })
       switch (update.sessionUpdate) {
         case 'agent_message_chunk':
           if (update.content?.type === 'text' && update.content.text) { round().text += update.content.text; onStream({ type: 'content', content: update.content.text }) }
