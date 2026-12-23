@@ -315,7 +315,7 @@ export function createAcpEngine({ provider, label, connect, systemPrompt, progra
       const broke = merged.status === 'failed'
       const text = resultText(merged)
       state.result = broke ? `Error: ${text || 'failed'}` : text
-      const owner = rounds.find((r) => r.calls.includes(state))
+      const owner = rounds.find((r) => r.calls?.includes(state))
       if (owner) owner.answered = true
       const at = unclaimed.findIndex((call) => call.id === state.id)
       if (at >= 0) unclaimed.splice(at, 1)

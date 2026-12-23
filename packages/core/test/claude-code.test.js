@@ -137,6 +137,7 @@ const SESSION = 'claude-session-1'
 
 // a stand-in for one `claude` process: each user message it is sent is
 // answered by the next scripted reply
+// each reply ends the turn, except one marked `goesOn`
 function fakeClaude(replies) {
   const spawned = []
   const spawn = (options) => {
@@ -149,7 +150,7 @@ function fakeClaude(replies) {
         const reply = replies.shift() ?? []
         setTimeout(() => {
           for (const message of reply) options.onMessage(message)
-          options.onMessage({ type: 'result', subtype: 'success', is_error: false, session_id: SESSION })
+          if (!reply.goesOn) options.onMessage({ type: 'result', subtype: 'success', is_error: false, session_id: SESSION })
         }, 1)
         return true
       },
@@ -398,6 +399,19 @@ test('a note that arrives mid-turn waits until no call is still running', async 
   assert.equal(asked, 1, 'not asked while a2 was still running')
   assert.deepEqual(spawned[0].sent[1], [{ type: 'text', text: '[peer input] hello' }])
   assert.deepEqual(result.messages.map((m) => m.role), ['assistant', 'tool', 'tool', 'user'])
+})
+
+test('Claude goes on calling tools after a note that arrives mid-turn', async (t) => {
+  const bash = (id) => [
+    { type: 'assistant', message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: `${id} done` }] } },
+  ]
+  const { spawn } = fakeClaude([Object.assign(bash('a1'), { goesOn: true }), bash('a2')])
+  const engine = createClaudeCodeEngine({ spawn, bridge: async () => fakeBridge() })
+  t.after(() => engine.releaseAll())
+  const notes = [{ role: 'user', content: 'also this' }]
+  const { result } = await turn(engine, [{ role: 'user', content: 'go' }], { beforeRequest: async () => notes.splice(0) })
+  assert.deepEqual(result.messages.map((m) => [m.role, m.content]), [['assistant', ''], ['tool', 'a1 done'], ['user', 'also this'], ['assistant', ''], ['tool', 'a2 done']])
 })
 
 test('pico\'s memories reach Claude in place of its own, under the bridge\'s tool names', async (t) => {
